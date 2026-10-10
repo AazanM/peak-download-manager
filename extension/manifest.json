@@ -1,16 +1,18 @@
 {
   "manifest_version": 3,
   "name": "Peak Download Manager",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "Download MP3 or video from YouTube, Pinterest, Instagram, TikTok, X and more in one click.",
   "permissions": [
     "contextMenus",
     "activeTab",
     "notifications",
-    "storage"
+    "storage",
+    "cookies"
   ],
   "host_permissions": [
-    "http://127.0.0.1:7878/*"
+    "http://127.0.0.1:7878/*",
+    "https://*/*"
   ],
   "background": {
     "service_worker": "background.js",

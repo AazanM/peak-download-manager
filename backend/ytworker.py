@@ -18,11 +18,16 @@ local = threading.local()
 
 
 def ydl_for(req):
-    key = (req.get("proxy") or "", req.get("cookies") or "")
+    cookiefile = req.get("cookiefile") or ""
+    key = (req.get("proxy") or "", req.get("cookies") or "", cookiefile)
     cache = getattr(local, "ydls", None)
     if cache is None:
         cache = local.ydls = {}
     if key not in cache:
+        if cookiefile:
+            for old_key in list(cache):
+                if old_key[2] != cookiefile:
+                    del cache[old_key]
         opts = {
             "quiet": True, "no_warnings": True, "noplaylist": True, "skip_download": True,
             "check_formats": False,
@@ -32,8 +37,10 @@ def ydl_for(req):
         }
         if key[0]:
             opts["proxy"] = key[0]
-        if key[1]:
+        if key[1] and key[1] != "extension":
             opts["cookiesfrombrowser"] = (key[1],)
+        if cookiefile:
+            opts["cookiefile"] = cookiefile
         cache[key] = yt_dlp.YoutubeDL(opts)
     return cache[key]
 

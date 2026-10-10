@@ -52,7 +52,7 @@ DEFAULT_SETTINGS = {
     "speed_limit": 0,           # MB/s, 0 = unlimited
     "retries": 10,
     "proxy": "",
-    "cookies_browser": "",      # "" | chrome | safari | firefox | brave | edge | arc
+    "cookies_browser": "",      # "" | chrome | safari | firefox | brave | edge | arc | extension
     # When done
     "notify": True,
     "sound": True,
@@ -94,6 +94,115 @@ DEST_RE = re.compile(r'(?:Destination: |Merging formats into "|\[ExtractAudio\] 
 jobs = {}           # id -> job dict
 procs = {}          # id -> Popen
 lock = threading.Lock()
+cookie_lock = threading.Lock()
+COOKIE_FILE = DATA_DIR / "cookies.txt"
+COOKIE_JOBS_DIR = DATA_DIR / "cookie-jobs"
+
+
+def cleanup_cookie_jobs():
+    try:
+        for path in COOKIE_JOBS_DIR.iterdir():
+            try:
+                if path.is_file():
+                    path.unlink()
+            except OSError:
+                pass
+    except OSError:
+        pass
+
+
+def worker_cookie_copy(cookie_mtime):
+    COOKIE_JOBS_DIR.mkdir(parents=True, exist_ok=True)
+    dest = COOKIE_JOBS_DIR / f"worker-{cookie_mtime}.txt"
+    with cookie_lock:
+        if not dest.exists():
+            tmp = dest.with_name(dest.name + f".{uuid.uuid4().hex}.tmp")
+            try:
+                shutil.copyfile(COOKIE_FILE, tmp)
+                try:
+                    os.chmod(tmp, 0o600)
+                except OSError:
+                    pass
+                os.replace(tmp, dest)
+            finally:
+                try:
+                    tmp.unlink()
+                except OSError:
+                    pass
+            for path in COOKIE_JOBS_DIR.glob("worker-*.txt"):
+                if path != dest:
+                    try:
+                        path.unlink()
+                    except OSError:
+                        pass
+    return str(dest)
+
+
+def merge_cookies(cookies):
+    """Merge browser cookies into the private Netscape cookie file."""
+    now = time.time()
+    merged = {}
+    with cookie_lock:
+        try:
+            for line in COOKIE_FILE.read_text(encoding="utf-8").splitlines():
+                if not line or line.startswith("#") and not line.startswith("#HttpOnly_"):
+                    continue
+                cols = line.split("\t")
+                if len(cols) == 7:
+                    domain, include, path, secure, expiry, name, value = cols
+                    key = (domain.removeprefix("#HttpOnly_"), path, name)
+                    if not expiry.isdigit() or int(expiry) == 0 or int(expiry) > now:
+                        merged[key] = line
+        except OSError:
+            pass
+        for c in cookies:
+            domain, path, name, value = (str(c.get(k, "")) for k in ("domain", "path", "name", "value"))
+            if not domain or not name or not path.startswith("/") or any(c in "\t\r\n" for x in (domain, path, name, value) for c in x):
+                raise ValueError("invalid cookie")
+            expiry = c.get("expirationDate")
+            if expiry is not None and float(expiry) <= now:
+                continue
+            host_only = bool(c.get("hostOnly", False))
+            domain = domain.lstrip(".") if host_only else "." + domain.lstrip(".")
+            include = "FALSE" if host_only else "TRUE"
+            secure = "TRUE" if c.get("secure") else "FALSE"
+            expires = str(int(float(expiry))) if expiry is not None else "0"
+            prefix = "#HttpOnly_" if c.get("httpOnly") else ""
+            merged[(domain, path, name)] = "\t".join((prefix + domain, include, path, secure, expires, name, value))
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+        tmp = COOKIE_FILE.with_name(COOKIE_FILE.name + ".tmp")
+        tmp.write_text("# Netscape HTTP Cookie File\n" + "\n".join(merged.values()) + "\n", encoding="utf-8")
+        try:
+            os.chmod(tmp, 0o600)
+        except OSError:
+            pass
+        os.replace(tmp, COOKIE_FILE)
+        return len(merged)
+
+
+def cookie_copy(dest_dir):
+    if not COOKIE_FILE.is_file():
+        return None
+    Path(dest_dir).mkdir(parents=True, exist_ok=True)
+    dest = Path(dest_dir) / f"{uuid.uuid4().hex}.txt"
+    shutil.copyfile(COOKIE_FILE, dest)
+    try:
+        os.chmod(dest, 0o600)
+    except OSError:
+        pass
+    return str(dest)
+
+
+def cookie_error(text, s):
+    low = text.lower()
+    if ("could not copy" in low and "cookie database" in low) or "failed to decrypt with dpapi" in low or "app-bound" in low:
+        return "Chrome keeps its cookies locked on Windows. In Settings > Use my browser login, pick Extension (or Firefox)."
+    if "sign in to confirm" in low:
+        if s.get("cookies_browser") == "extension" and not COOKIE_FILE.exists():
+            return "Open YouTube in your browser and click the Peak extension once. If it was installed before this update, reload it first."
+        if not s.get("cookies_browser"):
+            return "YouTube wants a sign-in. In Settings > Use my browser login, pick Extension, then start the download from the Peak browser extension while logged in to YouTube."
+    return text
 
 
 def load_json(path, default):
@@ -160,7 +269,12 @@ def build_cmd(job, s):
         cmd += ["--limit-rate", f"{s['speed_limit']}M"]
     if s["proxy"]:
         cmd += ["--proxy", s["proxy"]]
-    if s["cookies_browser"]:
+    if s["cookies_browser"] == "extension":
+        cookiefile = cookie_copy(COOKIE_JOBS_DIR)
+        if cookiefile:
+            job["cookie_copy"] = cookiefile
+            cmd += ["--cookies", cookiefile]
+    elif s["cookies_browser"]:
         cmd += ["--cookies-from-browser", s["cookies_browser"]]
     if s["if_exists"] == "overwrite":
         cmd += ["--force-overwrites"]
@@ -511,6 +625,11 @@ def run_job(job_id):
             job["status"] = "converting"
     proc.wait()
     procs.pop(job_id, None)
+    if job.get("cookie_copy"):
+        try:
+            os.remove(job.pop("cookie_copy"))
+        except OSError:
+            pass
     if job["status"] == "paused":
         job.update(speed=None, eta=None)
         return
@@ -545,7 +664,7 @@ def run_job(job_id):
             # Some servers (often YouTube) refuse aria2's split requests: retry once with yt-dlp's own downloader.
             job.update(no_aria=True, status="queued", progress=0, speed=None, eta=None)
             return run_job(job_id)
-        job.update(status="error", error=err.replace("ERROR: ", ""))
+        job.update(status="error", error=cookie_error(err.replace("ERROR: ", ""), s))
     job["finished_at"] = time.time()
     save_history()
     notify_done(job, s)
@@ -953,7 +1072,8 @@ def extract(url, s, outtmpl=None):
 
 
 def extract_info(url, s):
-    key = (url, s["proxy"], s["cookies_browser"])
+    cookie_mtime = COOKIE_FILE.stat().st_mtime_ns if s["cookies_browser"] == "extension" and COOKIE_FILE.exists() else 0
+    key = (url, s["proxy"], s["cookies_browser"], cookie_mtime)
     while True:
         hit = info_cache.get(key)
         if hit and time.time() - hit[0] < 600:
@@ -970,10 +1090,27 @@ def extract_info(url, s):
             return hit[1]
     try:
         req = {"url": url, "proxy": s["proxy"], "cookies": s["cookies_browser"]}
+        req["cookie_mtime"] = cookie_mtime
+        worker_cookie = worker_cookie_copy(cookie_mtime) if cookie_mtime else None
+        if worker_cookie:
+            req["cookiefile"] = worker_cookie
         res = worker.call(req)
         if res is None:                                   # no worker: fall back to the CLI
-            r = subprocess.run([YTDLP, "--no-playlist", "-J", url], capture_output=True, text=True, timeout=60,
-                               encoding="utf-8", errors="replace", creationflags=NO_WINDOW)
+            fallback_cookie = cookie_copy(COOKIE_JOBS_DIR) if s["cookies_browser"] == "extension" else None
+            args = [YTDLP, "--no-playlist", "-J"]
+            if fallback_cookie:
+                args += ["--cookies", fallback_cookie]
+            elif s["cookies_browser"] and s["cookies_browser"] != "extension":
+                args += ["--cookies-from-browser", s["cookies_browser"]]
+            try:
+                r = subprocess.run(args + [url], capture_output=True, text=True, timeout=60,
+                                   encoding="utf-8", errors="replace", creationflags=NO_WINDOW)
+            finally:
+                if fallback_cookie:
+                    try:
+                        os.remove(fallback_cookie)
+                    except OSError:
+                        pass
             res = {"info": json.loads(r.stdout)} if r.returncode == 0 else {
                 "error": next((l for l in r.stderr.splitlines() if "ERROR" in l), "Couldn't read this page")}
         # vimeo.com/<id> pages now demand a login; the embed player serves the same video.
@@ -981,6 +1118,8 @@ def extract_info(url, s):
             alt = worker.call({**req, "url": f"https://player.vimeo.com/video/{m.group(1)}"})
             if alt and "error" not in alt:
                 res = alt
+        if "error" in res:
+            res["error"] = cookie_error(res["error"], s)
         if "error" not in res:
             info_cache[key] = (time.time(), res)
         return res
@@ -1128,7 +1267,8 @@ class Handler(BaseHTTPRequestHandler):
             with lock:
                 return self.send(200, sorted(jobs.values(), key=lambda j: -j["created_at"]))
         if path == "/api/settings":
-            return self.send(200, {**settings(), "start_at_login": start_at_login()})
+            return self.send(200, {**settings(), "start_at_login": start_at_login(),
+                                   "cookies_synced": COOKIE_FILE.exists()})
         if path == "/api/formats":
             from urllib.parse import parse_qs, urlparse
             url = (parse_qs(urlparse(self.path).query).get("url") or [""])[0]
@@ -1146,9 +1286,25 @@ class Handler(BaseHTTPRequestHandler):
         self.send(404, {"error": "not found"})
 
     def do_POST(self):
+        path = self.path.split("?")[0]
+        if path == "/api/cookies":
+            origin = self.headers.get("Origin", "")
+            if not origin.startswith(("chrome-extension://", "moz-extension://")):
+                return self.send(403, {"error": "forbidden"})
+            try:
+                size = int(self.headers.get("Content-Length") or 0)
+                if size < 0 or size > 2 * 1024 * 1024:
+                    return self.send(413, {"error": "cookie payload too large"})
+                b = json.loads(self.rfile.read(size) or b"{}")
+                cookies = b.get("cookies")
+                if not isinstance(cookies, list):
+                    raise ValueError("cookies must be a list")
+                count = merge_cookies(cookies)
+                return self.send(200, {"ok": True, "count": count})
+            except Exception:
+                return self.send(400, {"error": "invalid cookies"})
         if not self.allowed():
             return self.send(403, {"error": "forbidden"})
-        path = self.path.split("?")[0]
         try:
             b = self.body()
         except Exception:
@@ -1336,6 +1492,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def serve():
+    cleanup_cookie_jobs()
     for j in load_json(HISTORY_FILE, []):
         jobs[j["id"]] = {"bytes": None, **j}
     threading.Thread(target=worker.ensure, daemon=True).start()   # warm yt-dlp before the first click
