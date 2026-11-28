@@ -110,6 +110,59 @@ lock = threading.Lock()
 cookie_lock = threading.Lock()
 COOKIE_FILE = DATA_DIR / "cookies.txt"
 COOKIE_JOBS_DIR = DATA_DIR / "cookie-jobs"
+EXTENSION_STATE_FILE = DATA_DIR / "extension.json"
+extension_state = {"ever": False, "last_seen": None, "version": None}
+try:
+    extension_state.update(json.loads(EXTENSION_STATE_FILE.read_text()))
+except (OSError, ValueError):
+    pass
+
+
+def extension_hello(version):
+    first = not extension_state.get("ever")
+    stale = time.time() - (extension_state.get("last_seen") or 0) > 60
+    extension_state.update(ever=True, last_seen=time.time())
+    if version:
+        extension_state["version"] = str(version)
+    if not (first or stale or version):
+        return                     # don't write the file on every request
+    try:
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+        EXTENSION_STATE_FILE.write_text(json.dumps(extension_state))
+    except OSError:
+        pass
+
+
+def extension_status():
+    seen = extension_state.get("last_seen")
+    return {"connected": bool(extension_state.get("ever") and seen and time.time() - seen < 600),
+            "ever": bool(extension_state.get("ever")), "last_seen": seen,
+            "version": extension_state.get("version"), "folder": str(DATA_DIR / "Chrome Extension")}
+
+
+def find_browser_windows():
+    import winreg
+    candidates = [("chrome.exe", "chrome://extensions"), ("msedge.exe", "edge://extensions"),
+                  ("brave.exe", "chrome://extensions")]
+    for name, page in candidates:
+        for hive in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+            try:
+                with winreg.OpenKey(hive, rf"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\{name}") as key:
+                    exe = winreg.QueryValue(key, None)
+                if exe and os.path.isfile(exe):
+                    return exe, page
+            except OSError:
+                pass
+    return None, "chrome://extensions"
+
+
+def copy_clipboard(path):
+    if WIN:
+        subprocess.run(["powershell", "-NoProfile", "-Command", "Set-Clipboard -LiteralPath $args[0]", path],
+                       creationflags=NO_WINDOW, check=False)
+    else:
+        p = subprocess.Popen(["pbcopy"], stdin=subprocess.PIPE)
+        p.communicate(path.encode())
 
 
 def cleanup_cookie_jobs():
@@ -1358,10 +1411,18 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         path = self.path.split("?")[0]
+        if self.headers.get("Origin", "").startswith("chrome-extension://"):
+            extension_hello(None)   # any call from the extension counts as a check-in
         if path == "/api/health":
             return self.send(200, {"ok": True, "version": "1.0.0", "app": IN_APP or bool(hooks["show"])})
         if not self.allowed():
             return self.send(403, {"error": "forbidden"})
+        if path == "/api/extension/status":
+            return self.send(200, extension_status())
+        if path == "/api/app/show" and not WIN and parse_qs(urlparse(self.path).query).get("view") == ["setup-extension"]:
+            if hooks["show"]:
+                hooks["show"]()
+            return self.send(200, {"ok": True})
         if path == "/api/jobs":
             with lock:
                 return self.send(200, sorted(jobs.values(), key=lambda j: -j["created_at"]))
@@ -1386,6 +1447,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         path = self.path.split("?")[0]
+        if self.headers.get("Origin", "").startswith("chrome-extension://"):
+            extension_hello(None)   # any call from the extension counts as a check-in
         if path == "/api/cookies":
             origin = self.headers.get("Origin", "")
             if not origin.startswith(("chrome-extension://", "moz-extension://")):
@@ -1492,12 +1555,22 @@ class Handler(BaseHTTPRequestHandler):
             dest = DATA_DIR / "Chrome Extension"
             shutil.rmtree(dest, ignore_errors=True)
             shutil.copytree(src, dest)
-            reveal(str(dest / "manifest.json"))
+            browser = None
             if WIN:
-                subprocess.Popen(["cmd", "/c", "start", "chrome", "chrome://extensions"], creationflags=NO_WINDOW)
+                exe, page = find_browser_windows()
+                if exe:
+                    browser = Path(exe).stem.replace(".exe", "")
+                    subprocess.Popen([exe, page], creationflags=NO_WINDOW)
+                subprocess.Popen(["explorer.exe", "/select," + str(dest / "manifest.json")])
             else:
                 subprocess.Popen(["open", "-a", "Google Chrome", "chrome://extensions"])
-            return self.send(200, {"ok": True, "path": str(dest)})
+                reveal(str(dest / "manifest.json"))
+            copy_clipboard(str(dest))
+            return self.send(200, {"ok": True, "path": str(dest), "browser": browser})
+
+        if path == "/api/extension/hello":
+            extension_hello(b.get("version"))
+            return self.send(200, {"ok": True})
 
         if path == "/api/open-folder":
             d = settings()["download_dir"]
@@ -1508,6 +1581,8 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/app/show":       # extension asks the Mac app to come forward
             if hooks["show"]:
                 hooks["show"]()
+                if b.get("view") == "setup-extension":
+                    hooks["setup_extension"] = True
             elif not WIN:
                 subprocess.Popen(["open", "peakdm://show"])
             return self.send(200, {"ok": True})

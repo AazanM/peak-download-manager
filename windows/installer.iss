@@ -1,4 +1,5 @@
 ; Inno Setup script: builds PeakSetup.exe from the PyInstaller folder.
+#define StoreExtensionId ""
 [Setup]
 AppName=Peak Download Manager
 AppVersion=1.0.0
@@ -32,6 +33,12 @@ Root: HKCU; Subkey: "Software\Google\Chrome\NativeMessagingHosts\com.peakdm.laun
 Root: HKCU; Subkey: "Software\Microsoft\Edge\NativeMessagingHosts\com.peakdm.launcher"; ValueType: string; ValueData: "{app}\com.peakdm.launcher.json"; Flags: uninsdeletekey
 Root: HKCU; Subkey: "Software\BraveSoftware\Brave-Browser\NativeMessagingHosts\com.peakdm.launcher"; ValueType: string; ValueData: "{app}\com.peakdm.launcher.json"; Flags: uninsdeletekey
 
+; Optional Web Store registration: Chrome and Brave then install/update the published extension automatically.
+#if StoreExtensionId != ""
+Root: HKCU; Subkey: "Software\Google\Chrome\Extensions\{#StoreExtensionId}"; ValueType: string; ValueName: "update_url"; ValueData: "https://clients2.google.com/service/update2/crx"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\BraveSoftware\Brave-Browser\Extensions\{#StoreExtensionId}"; ValueType: string; ValueName: "update_url"; ValueData: "https://clients2.google.com/service/update2/crx"; Flags: uninsdeletekey
+#endif
+
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "Peak"; \
   ValueData: """{app}\Peak Download Manager.exe"" --hidden"; Tasks: startup; Flags: uninsdeletevalue
 
@@ -45,7 +52,7 @@ Root: HKCU; Subkey: "Software\Classes\Peak.Torrent"; ValueType: string; ValueDat
 Root: HKCU; Subkey: "Software\Classes\Peak.Torrent\shell\open\command"; ValueType: string; ValueData: """{app}\Peak Download Manager.exe"" ""%1"""; Tasks: torrents
 
 [Run]
-Filename: "{app}\Peak Download Manager.exe"; Description: "Open Peak"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\Peak Download Manager.exe"; Parameters: "--setup-extension"; Description: "Open Peak and add it to Chrome"; Flags: nowait postinstall skipifsilent
 
 [UninstallRun]
 Filename: "taskkill"; Parameters: "/IM ""Peak Download Manager.exe"" /F /T"; Flags: runhidden; RunOnceId: "KillPeak"
@@ -65,7 +72,11 @@ begin
     Manifest := '{"name":"com.peakdm.launcher",' +
       '"description":"Launch Peak Download Manager",' +
       '"path":"' + LauncherPath + '","type":"stdio",' +
-      '"allowed_origins":["chrome-extension://mdlpghkgoamjlfcgdiijooabbkmmcglf/"]}';
+      '"allowed_origins":["chrome-extension://mdlpghkgoamjlfcgdiijooabbkmmcglf/"';
+#if StoreExtensionId != ""
+    Manifest := Manifest + ',"chrome-extension://{#StoreExtensionId}/"';
+#endif
+    Manifest := Manifest + ']}';
     if not SaveStringToFile(ExpandConstant('{app}\com.peakdm.launcher.json'),
       UTF8Encode(Manifest), False) then
       RaiseException('Could not write the Peak native messaging manifest.');

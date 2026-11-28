@@ -76,6 +76,104 @@ jobs:
           New-Item -ItemType Directory -Force $env:APPDATA | Out-Null
           python windows/ci_launcher_check.py "windows\dist\Peak Download Manager"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Install Peak and verify the native host registration
+        id: peak-install
+        if: always()
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $logs = Join-Path $env:RUNNER_TEMP 'peak-e2e'
+          New-Item -ItemType Directory -Force $logs | Out-Null
+          Start-Transcript -Path (Join-Path $logs 'install-checks.log')
+          try {
+            Get-Process -Name 'Peak Download Manager' -ErrorAction SilentlyContinue | Stop-Process -Force
+            $setup = Join-Path $PWD 'windows\Output\PeakSetup.exe'
+            if (-not (Test-Path -LiteralPath $setup -PathType Leaf)) { throw "Missing installer: $setup" }
+            # PrivilegesRequired=lowest already selects per-user installation.
+            $setupLog = Join-Path $logs 'setup.log'
+            $proc = Start-Process -FilePath $setup -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- /LOG=`"$setupLog`"" -Wait -PassThru
+            if ($proc.ExitCode -ne 0) { throw "Installer exit code: $($proc.ExitCode)" }
+            Write-Host 'PASS silent per-user install'
+
+            $dir = Join-Path $env:LOCALAPPDATA 'Programs\Peak Download Manager'
+            foreach ($file in 'Peak Download Manager.exe', 'peak-chrome-launcher.exe', 'bin\yt-dlp.exe', 'bin\ffmpeg.exe', 'bin\deno.exe', 'com.peakdm.launcher.json') {
+              if (-not (Test-Path -LiteralPath (Join-Path $dir $file) -PathType Leaf)) { throw "Missing installed file: $file" }
+              Write-Host "PASS installed $file"
+            }
+            $manifestPath = Join-Path $dir 'com.peakdm.launcher.json'
+            $manifest = Get-Content -Raw -LiteralPath $manifestPath | ConvertFrom-Json
+            if ($manifest.name -cne 'com.peakdm.launcher' -or $manifest.type -cne 'stdio' -or
+                $manifest.path -ne (Join-Path $dir 'peak-chrome-launcher.exe') -or
+                $manifest.allowed_origins -cnotcontains 'chrome-extension://mdlpghkgoamjlfcgdiijooabbkmmcglf/') {
+              throw "Invalid native messaging manifest: $manifestPath"
+            }
+            Write-Host 'PASS native messaging manifest'
+            $key = 'HKCU:\Software\Google\Chrome\NativeMessagingHosts\com.peakdm.launcher'
+            if (-not (Test-Path -LiteralPath $key) -or (Get-Item -LiteralPath $key).GetValue('') -ne $manifestPath) {
+              throw "Chrome native host registration does not point to $manifestPath"
+            }
+            Write-Host 'PASS Chrome native host registry default value'
+            "PEAK_INSTALL_DIR=$dir" >> $env:GITHUB_ENV
+          } catch {
+            Write-Host "FAIL installer checks: $_"
+            throw
+          } finally {
+            Stop-Transcript
+          }
+      - name: Test the installed extension in Chrome for Testing
+        if: always() && steps.peak-install.outcome == 'success'
+        timeout-minutes: 8
+        working-directory: windows/ci_e2e
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:PEAK_E2E_ARTIFACTS = Join-Path $env:RUNNER_TEMP 'peak-e2e'
+          $env:PUPPETEER_SKIP_DOWNLOAD = 'false'
+          $env:PUPPETEER_SKIP_CHROME_DOWNLOAD = 'false'
+          $env:PUPPETEER_SKIP_CHROME_HEADLESS_SHELL_DOWNLOAD = 'true'
+          npm install --no-audit --no-fund 2>&1 | Tee-Object -FilePath (Join-Path $env:PEAK_E2E_ARTIFACTS 'npm-install.log')
+          if ($LASTEXITCODE -ne 0) { throw "FAIL Puppeteer install: npm exit code $LASTEXITCODE" }
+          Get-Process -Name 'Peak Download Manager' -ErrorAction SilentlyContinue | Stop-Process -Force
+          npm test 2>&1 | Tee-Object -FilePath (Join-Path $env:PEAK_E2E_ARTIFACTS 'e2e.log')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Uninstall Peak and verify native host removal
+        if: always()
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $logs = Join-Path $env:RUNNER_TEMP 'peak-e2e'
+          New-Item -ItemType Directory -Force $logs | Out-Null
+          Start-Transcript -Path (Join-Path $logs 'uninstall-checks.log')
+          try {
+            Get-Process -Name 'Peak Download Manager' -ErrorAction SilentlyContinue | Stop-Process -Force
+            $dir = Join-Path $env:LOCALAPPDATA 'Programs\Peak Download Manager'
+            $uninstaller = Join-Path $dir 'unins000.exe'
+            if (Test-Path -LiteralPath $uninstaller -PathType Leaf) {
+              $uninstallLog = Join-Path $logs 'uninstall.log'
+              $proc = Start-Process -FilePath $uninstaller -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /LOG=`"$uninstallLog`"" -Wait -PassThru
+              if ($proc.ExitCode -ne 0) { throw "Uninstaller exit code: $($proc.ExitCode)" }
+              Write-Host 'PASS silent uninstall'
+            } elseif ($env:PEAK_INSTALL_DIR) {
+              throw "Missing uninstaller: $uninstaller"
+            } else {
+              Write-Host 'WARN no uninstaller was created'
+            }
+            $key = 'HKCU:\Software\Google\Chrome\NativeMessagingHosts\com.peakdm.launcher'
+            if (Test-Path -LiteralPath $key) { throw "Native host registration remains: $key" }
+            Write-Host 'PASS Chrome native host registry key is absent'
+          } catch {
+            Write-Host "FAIL uninstall checks: $_"
+            throw
+          } finally {
+            Stop-Transcript
+          }
+      - name: Upload Windows installer and extension test artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-installer-extension-e2e
+          if-no-files-found: warn
+          path: ${{ runner.temp }}/peak-e2e/
       - name: Upload smoke output and server logs
         if: always()
         uses: actions/upload-artifact@v4

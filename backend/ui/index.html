@@ -175,6 +175,20 @@ html[data-shell="mac"] .sb-hd { padding-left: 80px; min-height: 52px; }   /* cle
 .stsep { width: 1px; height: 14px; background: var(--b1); flex-shrink: 0; }
 .offline { display: none; background: rgba(248,113,113,.1); color: var(--err); font-size: 12px; padding: 8px 16px; border-bottom: 1px solid rgba(248,113,113,.2); }
 .offline.show { display: block; }
+.ext-setup { position: fixed; inset: 0; z-index: 60; background: var(--bg); display: none; place-items: center; padding: 28px; overflow: auto; }
+.ext-setup.open { display: grid; }
+.ext-card { width: min(820px, 100%); background: var(--s1); border: 1px solid var(--b2); border-radius: 20px; padding: 34px; box-shadow: 0 32px 80px rgba(0,0,0,.45); }
+.ext-title { font-size: 27px; letter-spacing: -.8px; margin: 8px 0 6px; }
+.ext-lede { color: var(--t2); margin-bottom: 24px; }
+.ext-steps { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
+.ext-step { background: var(--s2); border: 1px solid var(--b1); border-radius: 13px; padding: 17px; min-height: 145px; }
+.ext-step b { display: grid; place-items: center; width: 28px; height: 28px; border-radius: 50%; background: var(--grad); margin-bottom: 12px; }
+.ext-step p { color: var(--t2); font-size: 12px; margin-top: 6px; line-height: 1.6; }
+.ext-actions { display: flex; align-items: center; gap: 10px; margin-top: 22px; flex-wrap: wrap; }
+.ext-status { margin-left: auto; color: var(--t2); font-size: 12px; }
+.ext-status.connected { color: var(--ok); font-weight: 600; }
+.ext-link { color: var(--t2); font-size: 12px; text-decoration: underline; }
+@media(max-width:650px) { .ext-steps { grid-template-columns: 1fr; } .ext-card { padding: 22px; } .ext-status { margin-left: 0; width: 100%; } }
 
 /* ══════ MODALS (new download, details, settings) ══════ */
 .scrim { position: fixed; inset: 0; background: rgba(2,2,8,.6); backdrop-filter: blur(3px); display: none; place-items: center; z-index: 50; padding: 16px; }
@@ -431,9 +445,24 @@ body[data-view="compact"] .toast { bottom: 58px; }
       <section data-pane="general">
         <div class="set-row"><div><div>Start Peak at login</div><div class="hint">Runs quietly in the background.</div></div><button class="switch" id="loginSwitch" role="switch" aria-label="Start Peak at login"><span></span></button></div>
         <div class="set-row"><div><div>Open Peak window when a download starts</div></div><button class="switch" data-toggle="open_app_on_start" role="switch" aria-label="Open Peak window when a download starts"><span></span></button></div>
-        <div class="set-row"><div><div>Chrome extension</div><div class="hint">Adds the Peak button to videos and sends magnet links here. Chrome only installs extensions from outside its store in Developer mode: turn it on, click “Load unpacked”, and pick the folder Peak shows you.</div></div><button class="chip" id="installExt">Install…</button></div>
+        <div class="set-row"><div><div>Chrome extension <span id="extSettingStatus" class="hint"></span></div><div class="hint">Adds Peak to your browser.</div></div><button class="chip" id="installExt">Set up…</button></div>
       </section>
     </div>
+  </div>
+</div>
+
+<div class="ext-setup" id="extensionSetup" role="dialog" aria-modal="true" aria-label="Add Peak to Chrome">
+  <div class="ext-card">
+    <div class="gtext" style="font-weight:700">PEAK DOWNLOAD MANAGER</div>
+    <h1 class="ext-title">Add Peak to Chrome</h1>
+    <p class="ext-lede">A quick one-time setup connects Peak to your browser.</p>
+    <div class="ext-steps">
+      <div class="ext-step"><b>1</b><strong>Turn on Developer mode</strong><p>Use the switch in the top-right corner of the extensions page.</p></div>
+      <div class="ext-step"><b>2</b><strong>Load the Peak folder</strong><p>Drag the “Chrome Extension” folder from Explorer onto the page, or click Load unpacked and paste the copied folder path.</p></div>
+      <div class="ext-step"><b>3</b><strong>Pin Peak</strong><p>Open Chrome’s Extensions menu and pin Peak for quick access.</p></div>
+    </div>
+    <div class="ext-actions"><button class="btn-grad" id="openChrome">Open Chrome</button><button class="chip" id="copyExtPath">Copy folder path</button><span id="extSetupStatus" class="ext-status">Waiting for Peak to connect…</span></div>
+    <div class="ext-actions" style="justify-content:space-between"><a href="#" class="ext-link" id="skipExt">Skip for now</a><button class="chip" id="doneExt" hidden>Done</button></div>
   </div>
 </div>
 

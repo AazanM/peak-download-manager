@@ -1,6 +1,16 @@
 import { prompt, ensureRunning, formats, SIZES } from "./api.js";
 
+function announceConnection() {
+  fetch("http://127.0.0.1:7878/api/extension/hello", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ version: chrome.runtime.getManifest().version }),
+  }).catch(() => {});
+}
+announceConnection();
+chrome.runtime.onStartup.addListener(announceConnection);
+
 chrome.runtime.onInstalled.addListener(() => {
+  announceConnection();
   const ctx = ["page", "link", "video", "audio"];
   chrome.contextMenus.create({ id: "mp3", title: "Peak: download as MP3", contexts: ctx });
   chrome.contextMenus.create({ id: "video", title: "Peak: download video", contexts: ctx });

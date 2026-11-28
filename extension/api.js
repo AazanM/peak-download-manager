@@ -15,7 +15,11 @@ export async function ensureRunning() {
     throw new Error(`Couldn't open Peak automatically: ${e.message}`);
   }
   for (let i = 0; i < 60; i++) {
-    if (await isRunning()) return;
+    if (await isRunning()) {
+      fetch(`${APP}/api/extension/hello`, { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ version: chrome.runtime.getManifest().version }) }).catch(() => {});
+      return;
+    }
     await new Promise((resolve) => setTimeout(resolve, 500));
   }
   throw new Error("Peak opened, but its backend did not start. Check the Peak app.");

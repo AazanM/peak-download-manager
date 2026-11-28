@@ -143,7 +143,12 @@ def already_running():
             if json.load(r).get("ok"):
                 if link := opened_link():
                     post("/api/prompt", {"url": link})
-                post("/api/app/show", {})
+                post("/api/app/show", {"view": "setup-extension"} if "--setup-extension" in sys.argv else {})
+                if "--setup-extension" in sys.argv:
+                    try:
+                        window.load_url(f"{URL}/?surface=window&shell=win&view=full&setup=extension")
+                    except Exception:
+                        pass
                 return True
     except OSError:
         pass
@@ -352,9 +357,10 @@ def main():
     tray.run_detached()
     threading.Thread(target=tray_status, daemon=True).start()
 
-    hidden = "--hidden" in sys.argv and not opened_link()               # started at login: stay in the tray
+    setup_extension = "--setup-extension" in sys.argv
+    hidden = "--hidden" in sys.argv and not opened_link() and not setup_extension  # setup launch stays visible
     st = load_state()
-    view["size"] = st.get("view", "compact")
+    view["size"] = "full" if setup_extension else st.get("view", "compact")
     raw_w, raw_h = st.get("full", FULL) if view["size"] == "full" else (COMPACT_W + CHROME_W, COMPACT_H + CHROME_H)
     pos = st.get("pos") or ([st["x"], st["y"]] if "x" in st and "y" in st else None)
     if pos:
@@ -365,8 +371,9 @@ def main():
         create_kw = {}
 
     try:
+        setup_query = "&setup=extension" if setup_extension else ""
         window = webview.create_window(
-            "Peak", f"{URL}/?surface=window&shell=win&view={view['size']}", width=w, height=h,
+            "Peak", f"{URL}/?surface=window&shell=win&view={view['size']}{setup_query}", width=w, height=h,
             min_size=(COMPACT_W + CHROME_W, COMPACT_H + CHROME_H), background_color=BG, js_api=Api(), hidden=hidden, text_select=False,
             **create_kw)
         window.events.closing += on_closing

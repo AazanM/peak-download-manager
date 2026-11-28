@@ -18,7 +18,7 @@ const qs = new URLSearchParams(location.search);
 const SURFACE = qs.get('surface') || 'window';
 document.documentElement.dataset.surface = SURFACE;
 
-const state = { mode: 'mp3', filter: 'all', search: '', settings: {}, jobs: [], stats: null, sel: new Set(), detail: null };
+const state = { mode: 'mp3', filter: 'all', search: '', settings: {}, jobs: [], stats: null, sel: new Set(), detail: null, extension: null };
 
 async function api(path, opts = {}) {
   const r = await fetch(path, { headers: { 'Content-Type': 'application/json' }, ...opts, body: opts.body ? JSON.stringify(opts.body) : undefined });
@@ -575,7 +575,7 @@ $('#addForm').addEventListener('submit', async (e) => {
 
 // ---------- settings ----------
 const settingsEl = $('#settings');
-$('#openSettings').onclick = () => settingsEl.classList.add('open');
+$('#openSettings').onclick = () => openExtensionSetup();
 $('#closeSettings').onclick = () => settingsEl.classList.remove('open');
 settingsEl.addEventListener('click', (e) => { if (e.target === settingsEl) settingsEl.classList.remove('open'); });
 addEventListener('keydown', (e) => {
@@ -614,10 +614,42 @@ addEventListener('resize', reportDrag);
 const EXT = qs.get('ext');
 function shell(msg) { if (SHELL) SHELL.postMessage(msg); }
 if (SHELL) document.documentElement.dataset.shell = qs.get('shell') === 'win' ? 'win' : 'mac';
-$('#installExt').onclick = async () => {
+const extSetup = $('#extensionSetup');
+function openExtensionSetup() { settingsEl.classList.remove('open'); extSetup.classList.add('open'); }
+function closeExtensionSetup() { extSetup.classList.remove('open'); try { localStorage.setItem('peak-extension-setup-dismissed', '1'); } catch {} }
+$('#installExt').onclick = openExtensionSetup;
+$('#skipExt').onclick = (e) => { e.preventDefault(); closeExtensionSetup(); };
+$('#doneExt').onclick = closeExtensionSetup;
+$('#openChrome').onclick = async () => {
   const r = await api('/api/extension/install', { method: 'POST' });
-  toast(r.error || 'Chrome opened. Turn on Developer mode → Load unpacked → pick the folder shown', !!r.error);
+  if (!r.ok) toast(r.error || 'Could not open Chrome', true);
+  else if (r.path) $('#extSetupStatus').textContent = `Folder path copied: ${r.path}`;
 };
+$('#copyExtPath').onclick = async () => {
+  try {
+    const s = state.extension || await api('/api/extension/status');
+    const path = s.folder;
+    if (!path) throw new Error('Folder path unavailable');
+    try { await navigator.clipboard.writeText(path); }
+    catch { await api('/api/extension/install', { method: 'POST' }); }
+    $('#extSetupStatus').textContent = 'Folder path copied';
+  } catch { toast('Could not copy the folder path. Click Open Chrome first.', true); }
+};
+async function pollExtension() {
+  try {
+    const s = await api('/api/extension/status'); state.extension = s;
+    $('#extSettingStatus').textContent = s.connected ? '· Connected' : '· Not connected';
+    const status = $('#extSetupStatus');
+    status.textContent = s.connected ? 'Connected' : 'Waiting for Peak to connect…';
+    status.classList.toggle('connected', s.connected);
+    $('#doneExt').hidden = !s.connected;
+    if (s.connected) {
+      try { localStorage.setItem('peak-extension-setup-dismissed', '1'); } catch {}
+    } else if (!s.ever && !localStorage.getItem('peak-extension-setup-dismissed') && SURFACE === 'window') openExtensionSetup();
+  } catch {}
+}
+if (qs.get('setup') === 'extension') openExtensionSetup();
+pollExtension(); setInterval(pollExtension, 2000);
 $('#loginSwitch').onclick = () => {
   if (SHELL) return shell({ type: 'login', on: $('#loginSwitch').getAttribute('aria-checked') !== 'true' });
   saveSettings({ start_at_login: state.settings.start_at_login === false });

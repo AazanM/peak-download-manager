@@ -1,0 +1,10 @@
+{
+  "name": "peak-windows-ci-e2e",
+  "private": true,
+  "scripts": {
+    "test": "node e2e.mjs"
+  },
+  "devDependencies": {
+    "puppeteer": "24.43.1"
+  }
+}
