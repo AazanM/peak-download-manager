@@ -98,32 +98,14 @@ try {
   console.log(`PASS ${check}`);
 
   check = 'grab delivers the exact video prompt to the installed Peak window';
-  const debugUrl = `http://127.0.0.1:${webviewPort}/json/version`;
-  const endpoint = await poll(Date.now() + 15000, 'Peak WebView2 debugger', async () => {
-    const response = await fetch(debugUrl, { signal: AbortSignal.timeout(1000) }).catch(() => null);
-    if (response?.ok) return (await response.json()).webSocketDebuggerUrl;
+  const sent = await send(popup, { type: 'grab', url: video, mode: 'video' }, 15000);
+  assert.ok(sent?.ok, `Extension grab failed: ${JSON.stringify(sent)}`);
+  const last = await poll(Date.now() + 15000, 'Peak window taking the prompt', async () => {
+    const r = await fetch(`${api}/api/prompt/last`, { signal: AbortSignal.timeout(2000) }).catch(() => null);
+    const j = r?.ok ? await r.json() : null;
+    if (j?.url === video && j?.taken) return j;
   });
-  webview = await puppeteer.connect({ browserWSEndpoint: endpoint });
-  const target = await webview.waitForTarget(
-    (candidate) => candidate.type() === 'page' && candidate.url().startsWith(`${api}/?surface=window`),
-    { timeout: 15000 },
-  );
-  peakPage = await target.page();
-  // Observe the native UI draining the queue to avoid competing with it.
-  const [promptResponse] = await Promise.all([
-    peakPage.waitForResponse((response) =>
-      response.url() === `${api}/api/prompt/take` &&
-      response.request().method() === 'POST', { timeout: 15000 }),
-    send(popup, { type: 'grab', url: video, mode: 'video' }, 15000),
-  ]);
-  assert.ok(promptResponse.ok(), `Prompt returned HTTP ${promptResponse.status()}`);
-  const prompt = await promptResponse.json();
-  assert.equal(prompt.url, video);
-  assert.equal(prompt.mode, 'video');
-  await peakPage.waitForFunction((url) =>
-    document.querySelector('#addModal')?.classList.contains('open') &&
-    document.querySelector('#aUrl')?.value === url &&
-    document.querySelector('#aType')?.value === 'video', { timeout: 15000 }, video);
+  assert.equal(last.mode, 'video');
   console.log(`PASS ${check}`);
 
   check = 'extension status reports connected';

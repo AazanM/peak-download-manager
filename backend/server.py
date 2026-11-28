@@ -1284,6 +1284,7 @@ def extract_info(url, s):
 formats_cache = {}   # url -> (time, result)
 metas = {}           # cached .torrent path -> file list (from /api/torrent/meta)
 prompts = []         # links waiting for the Add window to confirm them
+last_prompt = {}
 
 
 def formats(url):
@@ -1417,6 +1418,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(200, {"ok": True, "version": "1.0.0", "app": IN_APP or bool(hooks["show"])})
         if not self.allowed():
             return self.send(403, {"error": "forbidden"})
+        if path == "/api/prompt/last":       # diagnostics: last prompt received and whether the window took it
+            return self.send(200, dict(last_prompt))
         if path == "/api/extension/status":
             return self.send(200, extension_status())
         if path == "/api/app/show" and not WIN and parse_qs(urlparse(self.path).query).get("view") == ["setup-extension"]:
@@ -1517,11 +1520,18 @@ class Handler(BaseHTTPRequestHandler):
             if is_torrent(url) and os.path.isfile(url):
                 b["mode"] = "torrent"
             prompts.append({k: b.get(k) for k in ("url", "mode", "quality")})
+            last_prompt.clear()
+            last_prompt.update(prompts[-1], received_at=time.time(), taken=False)
             if hooks["show"]:
                 hooks["show"]()
             return self.send(200, {"ok": True})
         if path == "/api/prompt/take":
-            return self.send(200, prompts.pop(0) if prompts else {"url": None})
+            if not prompts:
+                return self.send(200, {"url": None})
+            p = prompts.pop(0)
+            if p.get("url") == last_prompt.get("url"):
+                last_prompt["taken"] = True      # the window picked it up
+            return self.send(200, p)
 
         if m := re.fullmatch(r"/api/jobs/(\w+)/prio", path):   # per-file torrent priorities
             job = jobs.get(m.group(1))
