@@ -69,6 +69,19 @@ def find_tool(name):
     return None
 
 
+def deno_path():
+    return find_tool("deno")
+
+
+def ytdlp_supports_js_runtime():
+    try:
+        import yt_dlp
+        version = tuple(int(x) for x in re.match(r"^(\d+)\.(\d+)", yt_dlp.version.__version__).groups())
+        return version >= (2023, 3)
+    except Exception:
+        return False
+
+
 YTDLP = find_tool("yt-dlp") or "yt-dlp"
 FFMPEG_DIR = str(Path(find_tool("ffmpeg") or "/opt/homebrew/bin/ffmpeg").parent)
 ARIA2 = find_tool("aria2c")
@@ -123,7 +136,7 @@ def worker_cookie_copy(cookie_mtime):
                     os.chmod(tmp, 0o600)
                 except OSError:
                     pass
-                os.replace(tmp, dest)
+                replace_retry(tmp, dest)
             finally:
                 try:
                     tmp.unlink()
@@ -170,27 +183,39 @@ def merge_cookies(cookies):
             prefix = "#HttpOnly_" if c.get("httpOnly") else ""
             merged[(domain, path, name)] = "\t".join((prefix + domain, include, path, secure, expires, name, value))
         DATA_DIR.mkdir(parents=True, exist_ok=True)
-        tmp = COOKIE_FILE.with_name(COOKIE_FILE.name + ".tmp")
+        tmp = COOKIE_FILE.with_name(COOKIE_FILE.name + f".{uuid.uuid4().hex}.tmp")
         tmp.write_text("# Netscape HTTP Cookie File\n" + "\n".join(merged.values()) + "\n", encoding="utf-8")
         try:
             os.chmod(tmp, 0o600)
         except OSError:
             pass
-        os.replace(tmp, COOKIE_FILE)
+        replace_retry(tmp, COOKIE_FILE)
         return len(merged)
 
 
+def replace_retry(src, dst):
+    for attempt in range(5):
+        try:
+            os.replace(src, dst)
+            return
+        except PermissionError:
+            if attempt == 4:
+                raise
+            time.sleep(0.05 * (attempt + 1))
+
+
 def cookie_copy(dest_dir):
-    if not COOKIE_FILE.is_file():
-        return None
-    Path(dest_dir).mkdir(parents=True, exist_ok=True)
-    dest = Path(dest_dir) / f"{uuid.uuid4().hex}.txt"
-    shutil.copyfile(COOKIE_FILE, dest)
-    try:
-        os.chmod(dest, 0o600)
-    except OSError:
-        pass
-    return str(dest)
+    with cookie_lock:
+        if not COOKIE_FILE.is_file():
+            return None
+        Path(dest_dir).mkdir(parents=True, exist_ok=True)
+        dest = Path(dest_dir) / f"{uuid.uuid4().hex}.txt"
+        shutil.copyfile(COOKIE_FILE, dest)
+        try:
+            os.chmod(dest, 0o600)
+        except OSError:
+            pass
+        return str(dest)
 
 
 def cookie_error(text, s):
@@ -203,6 +228,11 @@ def cookie_error(text, s):
         if not s.get("cookies_browser"):
             return "YouTube wants a sign-in. In Settings > Use my browser login, pick Extension, then start the download from the Peak browser extension while logged in to YouTube."
     return text
+
+
+def is_chromium_cookie_error(text):
+    low = text.lower()
+    return any(term in low for term in ("cookie database", "failed to decrypt", "app-bound", "dpapi", "could not copy"))
 
 
 def load_json(path, default):
@@ -231,6 +261,26 @@ FILENAMES = {
 }
 
 
+def sanitize_filename(value, max_length=180):
+    """Make a URL/page-derived filename component safe on Windows and macOS."""
+    name = re.sub(r'[<>:"/\\|?*\x00-\x1f\x7f]', "", str(value or ""))
+    name = name.rstrip(" .")[:max_length].rstrip(" .")
+    if not name:
+        name = "download"
+    if re.match(r"^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\..*)?$", name, re.I):
+        name = "_" + name
+    return name
+
+
+def picker_path(out):
+    out = out.strip()
+    if not out:
+        return None
+    if re.fullmatch(r"[A-Za-z]:[\\/]?", out):
+        return out[:2] + "\\"
+    return out.rstrip("/\\")
+
+
 def out_dir(s, kind, site=None):
     """Folder for a download: per-type folder (like IDM categories) + optional site subfolder."""
     d = s.get(f"{kind}_dir") or s["download_dir"]
@@ -253,11 +303,18 @@ def unique_path(path):
 
 def build_cmd(job, s):
     folder = job.get("folder") or out_dir(s, "audio" if job["mode"] == "mp3" else "video", job.get("site"))
-    name = job.get("filename") or FILENAMES.get(s["filename"], FILENAMES["title"])
+    # A user/page filename is literal (escape %); the FILENAMES presets are yt-dlp templates.
+    name = job["filename"].replace("%", "%%") if job.get("filename") else FILENAMES.get(s["filename"], FILENAMES["title"])
+    # yt-dlp treats percent sequences in templates as fields; escape literal % in user names.
+    template_name = name
     cmd = [YTDLP, "--newline", "--no-playlist", "--ffmpeg-location", FFMPEG_DIR,
            "--embed-metadata", "--continue",
            "-N", str(s["connections"]), "--retries", str(s["retries"]),
-           "-o", os.path.join(folder, name + ".%(ext)s")]
+           "-o", os.path.join(folder, template_name + ".%(ext)s")]
+    deno = deno_path()
+    if deno and ytdlp_supports_js_runtime():
+        cmd += ["--js-runtimes", f"deno:{deno}"]
+    cmd += ["--print", "after_move:filepath"]
     if ARIA2 and job["mode"] == "video" and (job.get("est_bytes") or 0) >= ARIA_MIN and not job.get("no_aria"):
         # Big files: one file split over many connections (~1.8x faster on YouTube).
         # Small ones stay on yt-dlp's own downloader: YouTube throttles each plain
@@ -275,7 +332,13 @@ def build_cmd(job, s):
             job["cookie_copy"] = cookiefile
             cmd += ["--cookies", cookiefile]
     elif s["cookies_browser"]:
-        cmd += ["--cookies-from-browser", s["cookies_browser"]]
+        if WIN and s["cookies_browser"].lower() in ("chrome", "edge", "brave", "chromium", "arc") and COOKIE_FILE.exists():
+            cookiefile = cookie_copy(COOKIE_JOBS_DIR)
+            if cookiefile:
+                job["cookie_copy"] = cookiefile
+                cmd += ["--cookies", cookiefile]
+        else:
+            cmd += ["--cookies-from-browser", s["cookies_browser"]]
     if s["if_exists"] == "overwrite":
         cmd += ["--force-overwrites"]
     if job["mode"] == "mp3":
@@ -342,15 +405,15 @@ def open_path(path):
 def pick_folder():
     """Native folder chooser; None if cancelled."""
     if WIN:
-        ps = ("Add-Type -AssemblyName System.Windows.Forms;"
+        ps = ("[Console]::OutputEncoding=[Text.Encoding]::UTF8;"
+              "Add-Type -AssemblyName System.Windows.Forms;"
               "$d=New-Object System.Windows.Forms.FolderBrowserDialog;$d.Description='Choose where Peak saves downloads';"
               "if($d.ShowDialog() -eq 'OK'){$d.SelectedPath}")
-        r = subprocess.run(["powershell", "-NoProfile", "-STA", "-Command", ps], capture_output=True, text=True, creationflags=NO_WINDOW)
+        r = subprocess.run(["powershell", "-NoProfile", "-STA", "-Command", ps], capture_output=True, encoding="utf-8", errors="replace", creationflags=NO_WINDOW)
     else:
         r = subprocess.run(["osascript", "-e", 'POSIX path of (choose folder with prompt "Choose where Peak saves downloads")'],
                            capture_output=True, text=True)
-    out = r.stdout.strip()
-    return out.rstrip("/\\") if r.returncode == 0 and out else None
+    return picker_path(r.stdout) if r.returncode == 0 else None
 
 
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
@@ -474,12 +537,12 @@ def run_pinterest_fallback(job, s):
             job["error"] = "This pin has no video, so there's no audio to extract"
             return False
     job.update(title=media["title"], thumbnail=media["thumbnail"], site="Pinterest", status="downloading")
-    safe = re.sub(r'[\\/:*?"<>|]+', " ", media["title"])[:120].strip()
+    safe = sanitize_filename(media["title"])
     files, total = [], len(items)
     for n, it in enumerate(items, 1):
         if job["status"] == "cancelled":
             return True
-        ext = ".mp4" if it["kind"] == "video" else os.path.splitext(it["url"])[1] or ".jpg"
+        ext = ".mp4" if it["kind"] == "video" else sanitize_filename(os.path.splitext(urlparse(it["url"]).path)[1] or ".jpg", 12)
         suffix = f" ({n})" if total > 1 else ""
         dest = os.path.join(out_dir(s, "video" if it["kind"] == "video" else "image", "Pinterest"), f"{safe}{suffix}{ext}")
         if s["if_exists"] == "skip" and os.path.exists(dest):
@@ -498,8 +561,12 @@ def run_pinterest_fallback(job, s):
         if job["mode"] == "mp3":
             job["status"] = "converting"
             mp3 = dest[:-4] + ".mp3"
-            subprocess.run([os.path.join(FFMPEG_DIR, "ffmpeg"), "-y", "-loglevel", "error", "-i", dest,
-                            "-vn", "-b:a", f"{job['quality']}k", mp3])
+            ffmpeg = find_tool("ffmpeg") or os.path.join(FFMPEG_DIR, "ffmpeg.exe" if WIN else "ffmpeg")
+            result = subprocess.run([ffmpeg, "-y", "-loglevel", "error", "-i", dest,
+                                     "-vn", "-b:a", f"{job['quality']}k", mp3],
+                                    capture_output=True, creationflags=NO_WINDOW)
+            if result.returncode != 0:
+                raise RuntimeError("ffmpeg could not convert the Pinterest video")
             os.remove(dest)
             dest = mp3
             job["status"] = "downloading"
@@ -570,7 +637,7 @@ def run_job(job_id):
                 base = os.path.splitext(res["filename"])[0]
                 if os.path.exists(os.path.join(folder, f"{base}.{ext}")):
                     free = unique_path(os.path.join(folder, f"{base}.{ext}"))
-                    job["filename"] = os.path.splitext(os.path.basename(free))[0].replace("%", "%%")
+                    job["filename"] = os.path.splitext(os.path.basename(free))[0]
         except Exception:
             pass
 
@@ -593,9 +660,17 @@ def run_job(job_id):
     job["status"] = "downloading"
     if job.get("engine") == "lt":
         return run_lt(job)
-    cmd = {"file": build_file_cmd, "torrent": build_torrent_cmd}.get(job["mode"], build_cmd)(job, s)
-    proc = popen_group(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                       text=True, bufsize=1, encoding="utf-8", errors="replace")
+    try:
+        cmd = {"file": build_file_cmd, "torrent": build_torrent_cmd}.get(job["mode"], build_cmd)(job, s)
+        env = os.environ.copy()
+        env.update(PYTHONIOENCODING="utf-8", PYTHONUTF8="1")
+        proc = popen_group(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                           text=True, bufsize=1, encoding="utf-8", errors="replace", env=env)
+    except Exception as e:
+        job.update(status="error", error=f"Couldn't start download helper: {e}", finished_at=time.time())
+        save_history()
+        notify_done(job, s)
+        return
     procs[job_id] = proc
     last_lines = []
     for line in proc.stdout:
@@ -619,6 +694,8 @@ def run_job(job_id):
             torrent_found(job, m.group(1))
         elif m := DEST_RE.search(line):
             job["file"] = m.group(1)
+        elif job["mode"] not in ("file", "torrent") and os.path.isabs(line) and os.path.exists(line):
+            job["file"] = line
         elif m := re.search(r"\[download\] (.+) has already been downloaded", line):
             job["file"] = m.group(1)
         if "[ExtractAudio]" in line or "[Merger]" in line:
@@ -693,7 +770,7 @@ def new_job(url, mode, quality=None, folder=None, filename=None, conns=None, met
     job_id = uuid.uuid4().hex[:10]
     job = {"id": job_id, "url": url, "mode": mode, "quality": quality,
            "status": "queued", "progress": 0,
-           "title": torrent_name(url) if mode == "torrent" else unquote(os.path.basename(urlparse(url).path)) if mode == "file" else url,
+           "title": torrent_name(url) if mode == "torrent" else sanitize_filename(unquote(os.path.basename(urlparse(url).path))) if mode == "file" else url,
            "thumbnail": None,
            "site": None, "speed": None, "eta": None, "file": None,
            "error": None, "bytes": None, "created_at": time.time(), "finished_at": None}
@@ -701,7 +778,7 @@ def new_job(url, mode, quality=None, folder=None, filename=None, conns=None, met
         job["folder"] = os.path.expanduser(folder)
         os.makedirs(job["folder"], exist_ok=True)
     if filename:
-        job["filename"] = re.sub(r'[/\\:]', "-", filename).replace("%", "%%")
+        job["filename"] = sanitize_filename(filename)
         if mode != "file":
             job["filename"] = os.path.splitext(job["filename"])[0] if job["filename"].lower().endswith((".mp3", ".mp4", ".mkv", ".webm")) else job["filename"]
     if conns:
@@ -760,7 +837,7 @@ def build_file_cmd(job, s):
     """Plain file (zip/dmg/pdf…): aria2 with many connections, like IDM/FDM."""
     folder = job.get("folder") or s.get("file_dir") or s["download_dir"]
     os.makedirs(folder, exist_ok=True)
-    name = job.get("filename") or unquote(os.path.basename(urlparse(job["url"]).path)) or "download"
+    name = sanitize_filename(job.get("filename") or unquote(os.path.basename(urlparse(job["url"]).path)) or "download")
     if s["if_exists"] == "rename" and not job.get("filename"):
         name = os.path.basename(unique_path(os.path.join(folder, name)))
         job["filename"] = name
@@ -788,7 +865,7 @@ def torrent_name(url):
         from urllib.parse import parse_qs
         q = parse_qs(urlparse(url).query)
         return (q.get("dn") or [None])[0] or "Magnet " + (re.search(r"btih:(\w{8})", url, re.I) or [None, "link"])[1]
-    return re.sub(r"\.torrent$", "", unquote(os.path.basename(urlparse(url).path)), flags=re.I)
+    return sanitize_filename(re.sub(r"\.torrent$", "", unquote(os.path.basename(urlparse(url).path)), flags=re.I))
 
 
 def torrent_folder(job, s):
@@ -872,8 +949,11 @@ class Worker:
         py = self.python()
         if not py:
             return False
+        env = os.environ.copy()
+        env.update(PYTHONIOENCODING="utf-8", PYTHONUTF8="1")
         self.proc = subprocess.Popen([py, "-u", str(ROOT / "ytworker.py")], stdin=subprocess.PIPE,
-                                     stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, bufsize=1)
+                                     stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, bufsize=1,
+                                     encoding="utf-8", errors="replace", env=env, creationflags=NO_WINDOW)
         threading.Thread(target=self.read, args=(self.proc,), daemon=True).start()
         return True
 
@@ -941,8 +1021,11 @@ class LT:
         py = next((p for p in LT_PYTHON if p and os.path.exists(p)), None)
         if not py:
             return False
+        env = os.environ.copy()
+        env.update(PYTHONIOENCODING="utf-8", PYTHONUTF8="1")
         self.proc = subprocess.Popen([py, "-u", str(ROOT / "ltworker.py")], stdin=subprocess.PIPE,
-                                     stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, bufsize=1)
+                                     stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, bufsize=1,
+                                     encoding="utf-8", errors="replace", env=env, creationflags=NO_WINDOW)
         threading.Thread(target=self.read, args=(self.proc,), daemon=True).start()
         for j in jobs.values():        # engine restarted: running torrents need adding again
             if j.get("engine") == "lt" and j["status"] == "downloading":
@@ -1089,22 +1172,31 @@ def extract_info(url, s):
         if hit := info_cache.get(key):
             return hit[1]
     try:
-        req = {"url": url, "proxy": s["proxy"], "cookies": s["cookies_browser"]}
+        cookies = s["cookies_browser"]
+        chromium = cookies.lower() in ("chrome", "edge", "brave", "chromium", "arc")
+        if WIN and chromium and COOKIE_FILE.exists():
+            cookies = "extension"
+        req = {"url": url, "proxy": s["proxy"], "cookies": cookies}
         req["cookie_mtime"] = cookie_mtime
         worker_cookie = worker_cookie_copy(cookie_mtime) if cookie_mtime else None
         if worker_cookie:
             req["cookiefile"] = worker_cookie
+        if deno_path():
+            req["deno"] = deno_path()
         res = worker.call(req)
         if res is None:                                   # no worker: fall back to the CLI
-            fallback_cookie = cookie_copy(COOKIE_JOBS_DIR) if s["cookies_browser"] == "extension" else None
+            use_extension = s["cookies_browser"] == "extension" or (WIN and chromium and COOKIE_FILE.exists())
+            fallback_cookie = cookie_copy(COOKIE_JOBS_DIR) if use_extension else None
             args = [YTDLP, "--no-playlist", "-J"]
             if fallback_cookie:
                 args += ["--cookies", fallback_cookie]
-            elif s["cookies_browser"] and s["cookies_browser"] != "extension":
+            elif s["cookies_browser"] and s["cookies_browser"] != "extension" and not (WIN and chromium):
                 args += ["--cookies-from-browser", s["cookies_browser"]]
             try:
+                env = os.environ.copy()
+                env.update(PYTHONIOENCODING="utf-8", PYTHONUTF8="1")
                 r = subprocess.run(args + [url], capture_output=True, text=True, timeout=60,
-                                   encoding="utf-8", errors="replace", creationflags=NO_WINDOW)
+                                   encoding="utf-8", errors="replace", creationflags=NO_WINDOW, env=env)
             finally:
                 if fallback_cookie:
                     try:
@@ -1118,6 +1210,13 @@ def extract_info(url, s):
             alt = worker.call({**req, "url": f"https://player.vimeo.com/video/{m.group(1)}"})
             if alt and "error" not in alt:
                 res = alt
+        if "error" in res and WIN and chromium and not COOKIE_FILE.exists() and is_chromium_cookie_error(res["error"]):
+            retry_req = {"url": url, "proxy": s["proxy"], "cookies": ""}
+            retry = worker.call(retry_req)
+            if retry and "error" not in retry:
+                res = retry
+            else:
+                res["error"] = "Chrome's cookie database could not be read or decrypted. In Settings, pick Extension (or Firefox) as the login source."
         if "error" in res:
             res["error"] = cookie_error(res["error"], s)
         if "error" not in res:
@@ -1315,7 +1414,7 @@ class Handler(BaseHTTPRequestHandler):
             meta = metas.get(b.get("torrent") or "")
             if url.startswith("magnet:") or meta:
                 mode = "torrent"
-            elif not url.startswith(("http://", "https://")) and not meta or mode not in ("mp3", "video", "file", "torrent"):
+            elif not (url.startswith(("http://", "https://")) or (is_torrent(url) and os.path.isfile(url))) and not meta or mode not in ("mp3", "video", "file", "torrent"):
                 return self.send(400, {"error": "need http(s)/magnet url and mode mp3|video"})
             if not b.get("force"):
                 with lock:
@@ -1339,7 +1438,8 @@ class Handler(BaseHTTPRequestHandler):
                 TORRENT_DIR.mkdir(parents=True, exist_ok=True)
                 src = str(TORRENT_DIR / f"{uuid.uuid4().hex[:8]}.torrent")
                 Path(src).write_bytes(raw)
-            if not is_torrent(src):
+            if not (src.startswith("magnet:") or src.startswith(("http://", "https://")) or
+                    (is_torrent(src) and os.path.isfile(src))):
                 return self.send(400, {"error": "need a magnet link or .torrent"})
             try:
                 res = torrent_meta(src)
@@ -1350,6 +1450,9 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(200 if "error" not in res else 400, {**res, "src": src})
 
         if path == "/api/prompt":         # magnet clicked in the browser / Finder: ask before downloading
+            url = b.get("url") or ""
+            if is_torrent(url) and os.path.isfile(url):
+                b["mode"] = "torrent"
             prompts.append({k: b.get(k) for k in ("url", "mode", "quality")})
             if hooks["show"]:
                 hooks["show"]()
@@ -1375,7 +1478,7 @@ class Handler(BaseHTTPRequestHandler):
             if not raw.startswith(b"d"):
                 return self.send(400, {"error": "That isn't a .torrent file"})
             TORRENT_DIR.mkdir(parents=True, exist_ok=True)
-            name = re.sub(r"[^\w .()-]", "_", b.get("name") or "file.torrent")
+            name = sanitize_filename(b.get("name") or "file.torrent")
             dest = TORRENT_DIR / f"{uuid.uuid4().hex[:8]}-{name}"
             dest.write_bytes(raw)
             job = new_job(str(dest), "torrent", folder=b.get("folder"))

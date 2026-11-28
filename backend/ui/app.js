@@ -300,7 +300,7 @@ function renderDetail() {
   if (box.dataset.sig === sig) return patchDetail(box, j);      // same layout: just update numbers (keeps scroll, no lag)
   box.dataset.sig = sig;
   const folder = j.file ? j.file.replace(/[\\/][^\\/]*$/, '') : j.folder || '';
-  const meta = [['Source', j.mode === 'torrent' ? (j.url.startsWith('magnet:') ? 'Magnet link' : j.url.split('/').pop()) : shortUrl(j.url)],
+  const meta = [['Source', j.mode === 'torrent' ? (j.url.startsWith('magnet:') ? 'Magnet link' : j.url.split(/[\\/]/).pop()) : shortUrl(j.url)],
     ['Type', typeLabel(j)], ['Saved to', tildify(folder)], ['Added', new Date(j.created_at * 1000).toLocaleString()]]
     .filter(([, v]) => v).map(([k, v]) => `<dt>${k}</dt><dd title="${esc(v)}">${esc(v)}</dd>`).join('');
   box.innerHTML = `<div data-id="${j.id}">
@@ -330,6 +330,8 @@ onFileTable($('#detBody'), () => state.jobs.find((x) => x.id === state.detail)?.
 // ---------- actions ----------
 function extractUrl(text) {
   text = (text || '').trim();
+  const clean = text.replace(/^["']|["']$/g, '').trim();
+  if (/\.torrent$/i.test(clean)) return clean;
   const mag = text.match(/magnet:\?[^\s<>"']+/i);
   if (mag) return mag[0];
   const full = text.match(/https?:\/\/[^\s<>"']+/i);
@@ -563,7 +565,8 @@ $('#addForm').addEventListener('submit', async (e) => {
     folder: add.folder || undefined, connections: $('#aConn').value || undefined, force: true };
   let ok = 0, err = '';
   for (const url of urls) {
-    try { await startDownload({ ...base, url, filename: add.tab === 'url' ? $('#aName').value.trim() || undefined : undefined }); ok++; }
+    const isTor = /^magnet:|\.torrent($|\?)/i.test(url);
+    try { await startDownload({ ...base, mode: isTor ? 'torrent' : type, url, filename: add.tab === 'url' ? $('#aName').value.trim() || undefined : undefined }); ok++; }
     catch (x) { err = x.message; }
   }
   if (ok) { $('#addModal').classList.remove('open'); toast(ok > 1 ? `Added ${ok} downloads` : 'Download started'); refresh(); }

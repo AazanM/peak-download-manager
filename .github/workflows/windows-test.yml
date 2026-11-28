@@ -35,6 +35,8 @@ jobs:
             Expand-Archive "$Tmp\aria2.zip" "$Tmp\aria2" -Force
             Get-ChildItem "$Tmp\aria2" -Recurse -Filter aria2c.exe | Copy-Item -Destination $Bin
           }
+      - name: Install Inno Setup
+        run: choco install innosetup -y --no-progress
       - name: Run backend smoke test
         shell: pwsh
         run: |
@@ -66,6 +68,14 @@ jobs:
             Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
             Get-CimInstance Win32_Process | Where-Object { $_.ParentProcessId -eq $proc.Id } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
           }
+      - name: Chrome launcher and single instance
+        if: always()
+        shell: pwsh
+        run: |
+          $env:APPDATA = Join-Path $env:RUNNER_TEMP 'peak-exe-profile2'
+          New-Item -ItemType Directory -Force $env:APPDATA | Out-Null
+          python windows/ci_launcher_check.py "windows\dist\Peak Download Manager"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Upload smoke output and server logs
         if: always()
         uses: actions/upload-artifact@v4

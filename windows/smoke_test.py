@@ -10,6 +10,7 @@ import traceback
 import urllib.parse
 import urllib.error
 import urllib.request
+import base64
 from pathlib import Path
 
 for _s in (sys.stdout, sys.stderr):
@@ -36,6 +37,29 @@ def main():
     logs = []
     try:
         import server as backend
+
+        def bencode(value):
+            if isinstance(value, int):
+                return b"i" + str(value).encode() + b"e"
+            if isinstance(value, bytes):
+                return str(len(value)).encode() + b":" + value
+            if isinstance(value, str):
+                return bencode(value.encode("utf-8"))
+            if isinstance(value, list):
+                return b"l" + b"".join(bencode(v) for v in value) + b"e"
+            if isinstance(value, dict):
+                return b"d" + b"".join(bencode(k) + bencode(v) for k, v in sorted(value.items())) + b"e"
+            raise TypeError(value)
+
+        names = ["CON.txt", "a:b?.mp4", "name. ", "aux", "ok.mp4"]
+        cleaned = [backend.sanitize_filename(n) for n in names]
+        name_ok = (cleaned[0] == "_CON.txt" and cleaned[1] == "ab.mp4" and cleaned[2] == "name"
+                   and cleaned[3] == "_aux" and cleaned[4] == "ok.mp4")
+        picker_ok = backend.picker_path("D:\\") == "D:\\" and backend.picker_path("D:") == "D:\\"
+        print(f"{'PASS' if name_ok else 'FAIL'} filename sanitizer: {cleaned}", flush=True)
+        print(f"{'PASS' if picker_ok else 'FAIL'} drive root handling", flush=True)
+        if not name_ok or not picker_ok:
+            core_failed = True
 
         # Route Python-launched yt-dlp to the requirements-installed package and
         # use build.ps1's bin folder when tools have been provisioned there.
@@ -76,6 +100,18 @@ def main():
             good = saved.get("download_dir") == str(dest) and settings1.get("download_dir") == str(dest)
             if not report("settings GET/POST", good, f"download_dir={settings1.get('download_dir')!r}"):
                 core_failed = True
+
+            torrent_file = scratch / "tiny.torrent"
+            torrent_file.write_bytes(bencode({"announce": "https://tracker.invalid/announce", "info": {
+                "length": 3, "name": "tiny.txt", "piece length": 16384, "pieces": b"x" * 20}}))
+            try:
+                torrent_meta = request("/api/torrent/meta", {"url": str(torrent_file)}, timeout=15)
+                torrent_ok = torrent_meta.get("name") == "tiny.txt" or bool(torrent_meta.get("files"))
+                if not report("local .torrent meta", torrent_ok, str(torrent_meta)):
+                    core_failed = True
+            except Exception as exc:
+                if not report("local .torrent meta", False, str(exc)):
+                    core_failed = True
 
             def submit(label, urls, mode, min_size, ext_hint=None):
                 nonlocal core_failed

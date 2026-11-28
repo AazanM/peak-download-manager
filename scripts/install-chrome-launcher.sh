@@ -1,8 +1,8 @@
 #!/bin/bash
 set -euo pipefail
-ID="${1:-}"
+ID="${1:-mdlpghkgoamjlfcgdiijooabbkmmcglf}"
 if [[ ! "$ID" =~ ^[a-p]{32}$ ]]; then
-  echo "Usage: bash scripts/install-chrome-launcher.sh EXTENSION_ID" >&2
+  echo "Usage: bash scripts/install-chrome-launcher.sh [EXTENSION_ID]" >&2
   exit 1
 fi
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
