@@ -35,17 +35,21 @@ On first launch Peak offers to become the default app for magnet links and `.tor
 
 ## Install on Windows
 
-Build on a Windows PC with Python 3.12, and optionally Inno Setup 6 for the installer:
+Build on a Windows PC with Python 3.12, and optionally Inno Setup 6.3 or later for the installer:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File windows\build.ps1
 ```
 
-This gives you `windows\Output\PeakSetup.exe`, which bundles yt-dlp, ffmpeg, aria2 and libtorrent, so users don't install anything else. You can also run the **Windows build** GitHub Action and download `PeakSetup` from it.
+With Inno Setup installed, the build produces `windows\Output\PeakSetup.exe`. The installer bundles yt-dlp, FFmpeg, aria2, libtorrent, and Deno for YouTube downloads. You can also download `PeakSetup` from the **Windows build** GitHub Action.
 
 ## Browser extension
 
 In Chrome, open `chrome://extensions`, turn on **Developer mode**, click **Load unpacked** and choose the `extension/` folder. Then pin Peak to the toolbar.
+
+On Windows, run `PeakSetup.exe` to enable automatic launch in Chrome, Edge, and Brave.
+
+On macOS, run `bash scripts/install-chrome-launcher.sh` to enable automatic launch in Chrome, then reload the extension. The script uses the bundled extension's fixed ID by default and accepts an optional custom ID.
 
 - Hover a video and click the Peak button in its top-right corner to pick a quality (sizes are shown).
 - Right-click a page or link and choose **Peak: download as MP3 / video / torrent**.

@@ -18,7 +18,7 @@ const qs = new URLSearchParams(location.search);
 const SURFACE = qs.get('surface') || 'window';
 document.documentElement.dataset.surface = SURFACE;
 
-const state = { mode: 'mp3', filter: 'all', search: '', settings: {}, jobs: [], stats: null, sel: new Set(), detail: null };
+const state = { mode: 'mp3', filter: 'all', search: '', settings: {}, jobs: [], stats: null, sel: new Set(), detail: null, extension: null };
 
 async function api(path, opts = {}) {
   const r = await fetch(path, { headers: { 'Content-Type': 'application/json' }, ...opts, body: opts.body ? JSON.stringify(opts.body) : undefined });
@@ -300,7 +300,7 @@ function renderDetail() {
   if (box.dataset.sig === sig) return patchDetail(box, j);      // same layout: just update numbers (keeps scroll, no lag)
   box.dataset.sig = sig;
   const folder = j.file ? j.file.replace(/[\\/][^\\/]*$/, '') : j.folder || '';
-  const meta = [['Source', j.mode === 'torrent' ? (j.url.startsWith('magnet:') ? 'Magnet link' : j.url.split('/').pop()) : shortUrl(j.url)],
+  const meta = [['Source', j.mode === 'torrent' ? (j.url.startsWith('magnet:') ? 'Magnet link' : j.url.split(/[\\/]/).pop()) : shortUrl(j.url)],
     ['Type', typeLabel(j)], ['Saved to', tildify(folder)], ['Added', new Date(j.created_at * 1000).toLocaleString()]]
     .filter(([, v]) => v).map(([k, v]) => `<dt>${k}</dt><dd title="${esc(v)}">${esc(v)}</dd>`).join('');
   box.innerHTML = `<div data-id="${j.id}">
@@ -330,6 +330,8 @@ onFileTable($('#detBody'), () => state.jobs.find((x) => x.id === state.detail)?.
 // ---------- actions ----------
 function extractUrl(text) {
   text = (text || '').trim();
+  const clean = text.replace(/^["']|["']$/g, '').trim();
+  if (/\.torrent$/i.test(clean)) return clean;
   const mag = text.match(/magnet:\?[^\s<>"']+/i);
   if (mag) return mag[0];
   const full = text.match(/https?:\/\/[^\s<>"']+/i);
@@ -563,7 +565,8 @@ $('#addForm').addEventListener('submit', async (e) => {
     folder: add.folder || undefined, connections: $('#aConn').value || undefined, force: true };
   let ok = 0, err = '';
   for (const url of urls) {
-    try { await startDownload({ ...base, url, filename: add.tab === 'url' ? $('#aName').value.trim() || undefined : undefined }); ok++; }
+    const isTor = /^magnet:|\.torrent($|\?)/i.test(url);
+    try { await startDownload({ ...base, mode: isTor ? 'torrent' : type, url, filename: add.tab === 'url' ? $('#aName').value.trim() || undefined : undefined }); ok++; }
     catch (x) { err = x.message; }
   }
   if (ok) { $('#addModal').classList.remove('open'); toast(ok > 1 ? `Added ${ok} downloads` : 'Download started'); refresh(); }
@@ -572,7 +575,7 @@ $('#addForm').addEventListener('submit', async (e) => {
 
 // ---------- settings ----------
 const settingsEl = $('#settings');
-$('#openSettings').onclick = () => settingsEl.classList.add('open');
+$('#openSettings').onclick = () => openExtensionSetup();
 $('#closeSettings').onclick = () => settingsEl.classList.remove('open');
 settingsEl.addEventListener('click', (e) => { if (e.target === settingsEl) settingsEl.classList.remove('open'); });
 addEventListener('keydown', (e) => {
@@ -611,10 +614,42 @@ addEventListener('resize', reportDrag);
 const EXT = qs.get('ext');
 function shell(msg) { if (SHELL) SHELL.postMessage(msg); }
 if (SHELL) document.documentElement.dataset.shell = qs.get('shell') === 'win' ? 'win' : 'mac';
-$('#installExt').onclick = async () => {
+const extSetup = $('#extensionSetup');
+function openExtensionSetup() { settingsEl.classList.remove('open'); extSetup.classList.add('open'); }
+function closeExtensionSetup() { extSetup.classList.remove('open'); try { localStorage.setItem('peak-extension-setup-dismissed', '1'); } catch {} }
+$('#installExt').onclick = openExtensionSetup;
+$('#skipExt').onclick = (e) => { e.preventDefault(); closeExtensionSetup(); };
+$('#doneExt').onclick = closeExtensionSetup;
+$('#openChrome').onclick = async () => {
   const r = await api('/api/extension/install', { method: 'POST' });
-  toast(r.error || 'Chrome opened. Turn on Developer mode → Load unpacked → pick the folder shown', !!r.error);
+  if (!r.ok) toast(r.error || 'Could not open Chrome', true);
+  else if (r.path) $('#extSetupStatus').textContent = `Folder path copied: ${r.path}`;
 };
+$('#copyExtPath').onclick = async () => {
+  try {
+    const s = state.extension || await api('/api/extension/status');
+    const path = s.folder;
+    if (!path) throw new Error('Folder path unavailable');
+    try { await navigator.clipboard.writeText(path); }
+    catch { await api('/api/extension/install', { method: 'POST' }); }
+    $('#extSetupStatus').textContent = 'Folder path copied';
+  } catch { toast('Could not copy the folder path. Click Open Chrome first.', true); }
+};
+async function pollExtension() {
+  try {
+    const s = await api('/api/extension/status'); state.extension = s;
+    $('#extSettingStatus').textContent = s.connected ? '· Connected' : '· Not connected';
+    const status = $('#extSetupStatus');
+    status.textContent = s.connected ? 'Connected' : 'Waiting for Peak to connect…';
+    status.classList.toggle('connected', s.connected);
+    $('#doneExt').hidden = !s.connected;
+    if (s.connected) {
+      try { localStorage.setItem('peak-extension-setup-dismissed', '1'); } catch {}
+    } else if (!s.ever && !localStorage.getItem('peak-extension-setup-dismissed') && SURFACE === 'window') openExtensionSetup();
+  } catch {}
+}
+if (qs.get('setup') === 'extension') openExtensionSetup();
+pollExtension(); setInterval(pollExtension, 2000);
 $('#loginSwitch').onclick = () => {
   if (SHELL) return shell({ type: 'login', on: $('#loginSwitch').getAttribute('aria-checked') !== 'true' });
   saveSettings({ start_at_login: state.settings.start_at_login === false });

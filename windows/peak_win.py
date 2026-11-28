@@ -25,12 +25,103 @@ URL = f"http://{server.HOST}:{server.PORT}"
 COMPACT_W, COMPACT_H = 380, 350   # compact card size (fixed)
 FULL = (1080, 680)
 BG = "#0B0B0B"          # card background
-CHROME_W, CHROME_H = 16, 39   # Windows title bar + borders: resize() takes the outer size
 STATE_FILE = server.DATA_DIR / "window.json"
 
+
+def get_chrome_size():
+    dpi = 96
+    if os.name == "nt":
+        try:
+            import ctypes
+            if hasattr(ctypes.windll.user32, "GetDpiForSystem"):
+                d = ctypes.windll.user32.GetDpiForSystem()
+                if d:
+                    dpi = d
+        except Exception:
+            pass
+    scale = dpi / 96.0
+    return int(round(16 * scale)), int(round(39 * scale))
+
+
+CHROME_W, CHROME_H = get_chrome_size()
+
+_instance_mutex = None
 window = None
 tray = None
 view = {"size": "compact"}
+
+
+def get_work_area(x=None, y=None):
+    """Return (left, top, right, bottom) of monitor work area on Windows."""
+    if os.name != "nt":
+        return 0, 0, 1920, 1080
+    try:
+        import ctypes
+        from ctypes import Structure, c_long, c_ulong, sizeof, byref
+
+        class RECT(Structure):
+            _fields_ = [("left", c_long), ("top", c_long), ("right", c_long), ("bottom", c_long)]
+
+        class MONITORINFO(Structure):
+            _fields_ = [("cbSize", c_ulong), ("rcMonitor", RECT), ("rcWork", RECT), ("dwFlags", c_ulong)]
+
+        class POINT(Structure):
+            _fields_ = [("x", c_long), ("y", c_long)]
+
+        if x is not None and y is not None:
+            pt = POINT(int(x), int(y))
+            hmon = ctypes.windll.user32.MonitorFromPoint(pt, 2)  # MONITOR_DEFAULTTONEAREST
+            if hmon:
+                mi = MONITORINFO()
+                mi.cbSize = sizeof(MONITORINFO)
+                if ctypes.windll.user32.GetMonitorInfoW(hmon, byref(mi)):
+                    return mi.rcWork.left, mi.rcWork.top, mi.rcWork.right, mi.rcWork.bottom
+
+        rect = RECT()
+        if ctypes.windll.user32.SystemParametersInfoW(0x0030, 0, byref(rect), 0):  # SPI_GETWORKAREA = 0x0030
+            return rect.left, rect.top, rect.right, rect.bottom
+    except Exception:
+        pass
+    return 0, 0, 1920, 1080
+
+
+def clamp_geometry(w, h, x=None, y=None):
+    """Clamp w, h and x, y so the window stays on a visible monitor work area."""
+    left, top, right, bottom = get_work_area(x, y)
+    work_w = max(100, right - left)
+    work_h = max(100, bottom - top)
+
+    min_w = COMPACT_W + CHROME_W
+    min_h = COMPACT_H + CHROME_H
+
+    w = max(min_w, min(int(w), work_w))
+    h = max(min_h, min(int(h), work_h))
+
+    if x is not None and y is not None:
+        clamped_x = min(max(int(x), left), max(left, right - w))
+        clamped_y = min(max(int(y), top), max(top, bottom - h))
+        return w, h, clamped_x, clamped_y
+
+    cx = left + max(0, (work_w - w) // 2)
+    cy = top + max(0, (work_h - h) // 2)
+    return w, h, cx, cy
+
+
+
+def show_webview2_dialog():
+    if os.name == "nt":
+        try:
+            import ctypes
+            ctypes.windll.user32.MessageBoxW(
+                0,
+                "Microsoft Edge WebView2 Runtime is required to run Peak.\n\n"
+                "Please install it from:\n"
+                "https://developer.microsoft.com/microsoft-edge/webview2/",
+                "Peak Download Manager",
+                0x10,
+            )
+        except Exception:
+            pass
 
 
 def opened_link():
@@ -52,11 +143,44 @@ def already_running():
             if json.load(r).get("ok"):
                 if link := opened_link():
                     post("/api/prompt", {"url": link})
-                post("/api/app/show", {})
+                post("/api/app/show", {"view": "setup-extension"} if "--setup-extension" in sys.argv else {})
+                if "--setup-extension" in sys.argv:
+                    try:
+                        window.load_url(f"{URL}/?surface=window&shell=win&view=full&setup=extension")
+                    except Exception:
+                        pass
                 return True
     except OSError:
         pass
     return False
+
+
+def acquire_instance_mutex():
+    """Single instance: create named mutex before starting server.
+    If already exists (GetLastError() == 183), wait up to ~5s for /api/health
+    and hand off as already_running() does, then exit.
+    """
+    global _instance_mutex
+    if os.name == "nt":
+        try:
+            import ctypes
+            k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            k32.CreateMutexW.restype = ctypes.c_void_p
+            _instance_mutex = k32.CreateMutexW(None, False, "Local\\PeakDownloadManager")
+            if ctypes.get_last_error() == 183:  # ERROR_ALREADY_EXISTS
+                deadline = time.time() + 5.0
+                while time.time() < deadline:
+                    if already_running():
+                        return False
+                    time.sleep(0.25)
+                already_running()
+                return False
+        except Exception:
+            if already_running():
+                return False
+    elif already_running():
+        return False
+    return True
 
 
 def load_state():
@@ -105,17 +229,27 @@ class Api:
         if size == view["size"]:
             return
         if size == "full":
-            w, h = load_state().get("full", FULL)
+            saved = load_state().get("full", FULL)
+            w, h = saved[0], saved[1]
+            pos = load_state().get("pos")
+            cur_x = pos[0] if pos else getattr(window, "x", None)
+            cur_y = pos[1] if pos else getattr(window, "y", None)
+            w, h, cx, cy = clamp_geometry(w, h, cur_x, cur_y)
             window.resize(w, h)
-            try:                                # centred: the full app isn't the small card grown bigger
-                import ctypes
-                sw, sh = ctypes.windll.user32.GetSystemMetrics(0), ctypes.windll.user32.GetSystemMetrics(1)
-                window.move(max(0, (sw - w) // 2), max(0, (sh - h) // 2))
+            try:
+                window.move(cx, cy)
             except Exception:  # noqa: BLE001
                 pass
         else:
-            save_state(full=[window.width, window.height])     # remember the big window's size
-            window.resize(COMPACT_W + CHROME_W, COMPACT_H + CHROME_H)
+            try:
+                save_state(full=[window.width, window.height], pos=[window.x, window.y])
+            except Exception:
+                save_state(full=[window.width, window.height])
+            w, h = COMPACT_W + CHROME_W, COMPACT_H + CHROME_H
+            cur_x = getattr(window, "x", None)
+            cur_y = getattr(window, "y", None)
+            w, h, cx, cy = clamp_geometry(w, h, cur_x, cur_y)
+            window.resize(w, h)
         view["size"] = size
         save_state(view=size)                                  # reopen the way it was left
 
@@ -127,9 +261,21 @@ def tray_icon():
 
 def quit_app(*_):
     server.shutdown()                  # stop downloads, save them as paused
+    try:
+        if window:
+            save_state(pos=[window.x, window.y])
+    except Exception:
+        pass
     if tray:
-        tray.stop()
-    window.destroy()
+        try:
+            tray.stop()
+        except Exception:
+            pass
+    if window:
+        try:
+            window.destroy()
+        except Exception:
+            pass
     os._exit(0)
 
 
@@ -161,6 +307,11 @@ def notify(title, body):
 
 def on_closing():
     """The close button hides to the tray, like the Mac app."""
+    try:
+        if window:
+            save_state(pos=[window.x, window.y])
+    except Exception:
+        pass
     window.hide()
     if not load_state().get("told_tray"):
         notify("Peak is still running", "Downloads continue in the background. Right-click the tray icon to quit.")
@@ -170,12 +321,29 @@ def on_closing():
 
 def main():
     global window, tray
-    if already_running():
+    if not acquire_instance_mutex():
         return
+
     os.environ["PEAK_APP"] = "1"
     server.hooks["notify"] = notify
     server.hooks["show"] = lambda: show()
-    httpd = server.serve()
+
+    try:
+        httpd = server.serve()
+    except OSError:
+        if os.name == "nt":
+            try:
+                import ctypes
+                ctypes.windll.user32.MessageBoxW(
+                    0,
+                    f"Another program is using port {server.PORT}.\n\nPlease close that program and restart Peak.",
+                    "Peak Download Manager",
+                    0x10,
+                )
+            except Exception:
+                pass
+        sys.exit(1)
+
     if link := opened_link():              # launched by a magnet click: the New download box shows it
         server.prompts.append({"url": link})
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
@@ -189,15 +357,30 @@ def main():
     tray.run_detached()
     threading.Thread(target=tray_status, daemon=True).start()
 
-    hidden = "--hidden" in sys.argv and not opened_link()               # started at login: stay in the tray
+    setup_extension = "--setup-extension" in sys.argv
+    hidden = "--hidden" in sys.argv and not opened_link() and not setup_extension  # setup launch stays visible
     st = load_state()
-    view["size"] = st.get("view", "compact")
-    w, h = st.get("full", FULL) if view["size"] == "full" else (COMPACT_W + CHROME_W, COMPACT_H + CHROME_H)
-    window = webview.create_window(
-        "Peak", f"{URL}/?surface=window&shell=win&view={view['size']}", width=w, height=h,
-        min_size=(COMPACT_W + CHROME_W, COMPACT_H + CHROME_H), background_color=BG, js_api=Api(), hidden=hidden, text_select=False)
-    window.events.closing += on_closing
-    webview.start(private_mode=False, storage_path=str(server.DATA_DIR / "webview"))
+    view["size"] = "full" if setup_extension else st.get("view", "compact")
+    raw_w, raw_h = st.get("full", FULL) if view["size"] == "full" else (COMPACT_W + CHROME_W, COMPACT_H + CHROME_H)
+    pos = st.get("pos") or ([st["x"], st["y"]] if "x" in st and "y" in st else None)
+    if pos:
+        w, h, x, y = clamp_geometry(raw_w, raw_h, pos[0], pos[1])
+        create_kw = {"x": x, "y": y}
+    else:
+        w, h, _, _ = clamp_geometry(raw_w, raw_h)
+        create_kw = {}
+
+    try:
+        setup_query = "&setup=extension" if setup_extension else ""
+        window = webview.create_window(
+            "Peak", f"{URL}/?surface=window&shell=win&view={view['size']}{setup_query}", width=w, height=h,
+            min_size=(COMPACT_W + CHROME_W, COMPACT_H + CHROME_H), background_color=BG, js_api=Api(), hidden=hidden, text_select=False,
+            **create_kw)
+        window.events.closing += on_closing
+        webview.start(gui="edgechromium", private_mode=False, storage_path=str(server.DATA_DIR / "webview"))
+    except Exception:
+        show_webview2_dialog()
+        quit_app()
 
 
 if __name__ == "__main__":

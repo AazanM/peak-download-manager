@@ -10,6 +10,9 @@ import copy
 import json
 import sys
 import threading
+import os
+import shutil
+from pathlib import Path
 
 import yt_dlp
 
@@ -18,11 +21,16 @@ local = threading.local()
 
 
 def ydl_for(req):
-    key = (req.get("proxy") or "", req.get("cookies") or "")
+    cookiefile = req.get("cookiefile") or ""
+    key = (req.get("proxy") or "", req.get("cookies") or "", cookiefile)
     cache = getattr(local, "ydls", None)
     if cache is None:
         cache = local.ydls = {}
     if key not in cache:
+        if cookiefile:
+            for old_key in list(cache):
+                if old_key[2] != cookiefile:
+                    del cache[old_key]
         opts = {
             "quiet": True, "no_warnings": True, "noplaylist": True, "skip_download": True,
             "check_formats": False,
@@ -32,8 +40,25 @@ def ydl_for(req):
         }
         if key[0]:
             opts["proxy"] = key[0]
-        if key[1]:
-            opts["cookiesfrombrowser"] = (key[1],)
+        if key[1] and key[1] != "extension":
+            chromium = key[1].lower() in ("chrome", "edge", "brave", "chromium", "arc")
+            if os.name == "nt" and chromium and req.get("cookiefile"):
+                opts["cookiefile"] = req["cookiefile"]
+            else:
+                opts["cookiesfrombrowser"] = (key[1],)
+        if cookiefile:
+            opts["cookiefile"] = cookiefile
+        deno = req.get("deno") or os.environ.get("PEAK_DENO") or shutil.which("deno")
+        bundled = Path(os.environ.get("PEAK_BIN", "")) / ("deno.exe" if os.name == "nt" else "deno") if os.environ.get("PEAK_BIN") else None
+        if bundled and bundled.is_file():
+            deno = str(bundled)
+        try:
+            from yt_dlp.version import __version__
+            supported = tuple(int(v) for v in __version__.split(".")[:2]) >= (2023, 3)
+        except Exception:
+            supported = False
+        if deno and supported:
+            opts["js_runtimes"] = {"deno": {"path": deno}}
         cache[key] = yt_dlp.YoutubeDL(opts)
     return cache[key]
 
@@ -69,7 +94,15 @@ def handle(req):
             res["sizes"] = sizes(req)
             return res
         ydl = ydl_for(req)
-        info = ydl.extract_info(req["url"], download=False)
+        try:
+            info = ydl.extract_info(req["url"], download=False)
+        except Exception as e:
+            chromium = os.name == "nt" and (req.get("cookies") or "").lower() in ("chrome", "edge", "brave", "chromium", "arc")
+            low = str(e).lower()
+            if not chromium or not any(x in low for x in ("cookie database", "failed to decrypt", "app-bound", "dpapi", "could not copy")):
+                raise
+            retry = dict(req, cookies="", cookiefile="")
+            info = ydl_for(retry).extract_info(req["url"], download=False)
         res["info"] = ydl.sanitize_info(info)
     except Exception as e:  # noqa: BLE001 - report every failure back to the server
         res["error"] = str(e)

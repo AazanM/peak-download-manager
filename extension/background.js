@@ -1,6 +1,16 @@
-import { prompt, openApp, isRunning, formats, SIZES } from "./api.js";
+import { prompt, ensureRunning, formats, SIZES } from "./api.js";
+
+function announceConnection() {
+  fetch("http://127.0.0.1:7878/api/extension/hello", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ version: chrome.runtime.getManifest().version }),
+  }).catch(() => {});
+}
+announceConnection();
+chrome.runtime.onStartup.addListener(announceConnection);
 
 chrome.runtime.onInstalled.addListener(() => {
+  announceConnection();
   const ctx = ["page", "link", "video", "audio"];
   chrome.contextMenus.create({ id: "mp3", title: "Peak: download as MP3", contexts: ctx });
   chrome.contextMenus.create({ id: "video", title: "Peak: download video", contexts: ctx });
@@ -9,10 +19,6 @@ chrome.runtime.onInstalled.addListener(() => {
 });
 
 async function send(url, mode, quality) {
-  if (!(await isRunning())) {
-    notify("Peak isn't running", "Open the Peak app, then try again.");
-    return { ok: false, error: "Peak isn't running" };
-  }
   try {
     await prompt(url, mode, quality);
     return { ok: true };
@@ -41,6 +47,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
   if (msg?.type === "grab") send(msg.url, msg.mode, msg.quality).then(reply);
   else if (msg?.type === "torrent") send(msg.url, "torrent").then(reply);
   else if (msg?.type === "formats") formats(msg.url).then(reply);
+  else if (msg?.type === "start") ensureRunning().then(() => reply({ ok: true }), (e) => reply({ ok: false, error: e.message }));
   else return;
   return true; // async reply
 });
