@@ -107,29 +107,6 @@ def clamp_geometry(w, h, x=None, y=None):
     return w, h, cx, cy
 
 
-def is_webview2_available():
-    if os.name != "nt":
-        return True
-    try:
-        import winreg
-        for root in (winreg.HKEY_LOCAL_MACHINE, winreg.HKEY_CURRENT_USER):
-            for subkey in (
-                r"SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-9915-4726-9949-6614304F48E9}",
-                r"SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-9915-4726-9949-6614304F48E9}",
-                r"SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{56EB18F0-5FA0-4211-801D-2226579C2F46}",
-                r"SOFTWARE\Microsoft\EdgeUpdate\Clients\{56EB18F0-5FA0-4211-801D-2226579C2F46}",
-            ):
-                try:
-                    with winreg.OpenKey(root, subkey) as k:
-                        val, _ = winreg.QueryValueEx(k, "pv")
-                        if val and val != "0.0.0.0":
-                            return True
-                except OSError:
-                    pass
-    except Exception:
-        pass
-    return False
-
 
 def show_webview2_dialog():
     if os.name == "nt":
@@ -182,8 +159,10 @@ def acquire_instance_mutex():
     if os.name == "nt":
         try:
             import ctypes
-            _instance_mutex = ctypes.windll.kernel32.CreateMutexW(None, False, "Local\\PeakDownloadManager")
-            if ctypes.windll.kernel32.GetLastError() == 183:  # ERROR_ALREADY_EXISTS
+            k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            k32.CreateMutexW.restype = ctypes.c_void_p
+            _instance_mutex = k32.CreateMutexW(None, False, "Local\\PeakDownloadManager")
+            if ctypes.get_last_error() == 183:  # ERROR_ALREADY_EXISTS
                 deadline = time.time() + 5.0
                 while time.time() < deadline:
                     if already_running():
@@ -339,10 +318,6 @@ def main():
     global window, tray
     if not acquire_instance_mutex():
         return
-
-    if not is_webview2_available():
-        show_webview2_dialog()
-        sys.exit(1)
 
     os.environ["PEAK_APP"] = "1"
     server.hooks["notify"] = notify
