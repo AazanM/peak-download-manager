@@ -32,7 +32,7 @@ HISTORY_FILE = DATA_DIR / "history.json"
 SETTINGS_FILE = DATA_DIR / "settings.json"
 DEFAULT_SETTINGS = {
     # Save to
-    "download_dir": str(Path.home() / "Downloads" / "Peak Downloads"),
+    "download_dir": str(Path.home() / "Downloads" / "Media" / "Peak Downloads"),
     "video_dir": "",            # "" = use download_dir
     "audio_dir": "",
     "image_dir": "",

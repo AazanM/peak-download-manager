@@ -250,7 +250,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
 
     @objc func openFromMenu() { showWindow() }
     @objc func openFolder() {
-        NSWorkspace.shared.open(FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Downloads/Peak Downloads"))
+        NSWorkspace.shared.open(FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Downloads/Media/Peak Downloads"))
     }
 
     func showWindow(view: String? = nil) {

@@ -164,6 +164,14 @@
     open = true;
     wrap.classList.add("open");
     const url = targetUrl();
+    panel.innerHTML = `<div class="msg"><div class="spin"></div>Opening Peak…</div>`;
+    const started = await send({ type: "start" });
+    if (!open) return;
+    if (!started?.ok) {
+      panel.innerHTML = `<div class="msg err">${escapeHtml(started?.error || "Couldn't open Peak")}</div>`;
+      return;
+    }
+    lookups.delete(url); // discard an offline hover lookup
     let done = false;
     const p = prefetch(url);
     // MP3 tiles need no lookup — show them straight away; video tiles fill in.

@@ -47,6 +47,8 @@ This gives you `windows\Output\PeakSetup.exe`, which bundles yt-dlp, ffmpeg, ari
 
 In Chrome, open `chrome://extensions`, turn on **Developer mode**, click **Load unpacked** and choose the `extension/` folder. Then pin Peak to the toolbar.
 
+On macOS, enable automatic launch by running `./scripts/install-chrome-launcher.sh EXTENSION_ID`, using the ID shown for Peak on `chrome://extensions`. Reload the extension after installation. Chrome may ask you to accept the native messaging permission.
+
 - Hover a video and click the Peak button in its top-right corner to pick a quality (sizes are shown).
 - Right-click a page or link and choose **Peak: download as MP3 / video / torrent**.
 - Shortcuts: ⌥⇧M for MP3, ⌥⇧V for video.

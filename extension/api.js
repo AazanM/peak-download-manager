@@ -6,6 +6,21 @@ export async function isRunning() {
   try { return (await fetch(`${APP}/api/health`)).ok; } catch { return false; }
 }
 
+export async function ensureRunning() {
+  if (await isRunning()) return;
+  try {
+    const response = await chrome.runtime.sendNativeMessage("com.peakdm.launcher", { action: "open" });
+    if (!response?.ok) throw new Error(response?.error || "Could not open Peak");
+  } catch (e) {
+    throw new Error(`Couldn't open Peak automatically: ${e.message}`);
+  }
+  for (let i = 0; i < 60; i++) {
+    if (await isRunning()) return;
+    await new Promise((resolve) => setTimeout(resolve, 500));
+  }
+  throw new Error("Peak opened, but its backend did not start. Check the Peak app.");
+}
+
 export async function syncCookies(url) {
   try {
     if (!/^https?:\/\//.test(url)) return;
@@ -49,6 +64,7 @@ export async function grab(url, mode, quality) {
 // Torrents open Peak's New download box (file list, sizes, folder) instead of starting straight away.
 // Every download opens Peak's New download box first (size, folder, quality or torrent files).
 export async function prompt(url, mode, quality) {
+  await ensureRunning();
   await syncCookies(url);
   const r = await fetch(`${APP}/api/prompt`, {
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ url, mode, quality }),
@@ -77,6 +93,7 @@ export async function openAppIfWanted() {
 
 // Opens the Mac app if it's installed, otherwise a Chrome window with the bento view.
 export async function openApp() {
+  await ensureRunning();
   try {
     const h = await (await fetch(`${APP}/api/health`)).json();
     if (h.app) return fetch(`${APP}/api/app/show`, { method: "POST" });

@@ -1,4 +1,4 @@
-import { APP, prompt, openApp, isRunning, formats } from "./api.js";
+import { APP, prompt, openApp, formats } from "./api.js";
 const size = (n) => !n ? "" : n >= 1e9 ? (n / 1e9).toFixed(2) + " GB" : n >= 1e8 ? Math.round(n / 1e6) + " MB" : (n / 1e6).toFixed(1) + " MB";
 
 const $ = (id) => document.getElementById(id);
@@ -31,10 +31,8 @@ function showQualities(mode) {
   if (openMode === mode) { openMode = null; sub.classList.remove("open"); markSel(); return; }
   openMode = mode;
   markSel();
-  if (!info && mode === "video") {
-    sub.innerHTML = `<div class="sub-label"><span>Resolution</span><span>checking…</span></div>` + '<div class="tile ghost"></div>'.repeat(3);
-  } else if (mode === "video") {
-    const v = info.video?.length ? info.video : [{ height: "best", label: "Best", fps: null }];
+  if (mode === "video") {
+    const v = info?.video?.length ? info.video : [{ height: "best", label: "Best", fps: null }];
     sub.innerHTML = `<div class="sub-label"><span>Resolution</span><span>${v.length} available</span></div>` +
       v.map((x, i) => `<button class="tile${i === 0 ? " hero" : ""}" data-q="${x.height || "best"}"><div class="v num">${esc(x.label)}</div><div class="k num">${size(x.size) || (x.fps > 30 ? x.fps + " fps" : "MP4")}</div></button>`).join("");
   } else {
@@ -70,19 +68,13 @@ if (!supported) {
   $("mp3").disabled = $("video").disabled = true;
   $("videoSub").textContent = "—";
   setStatus("idle");
-} else if (!(await isRunning())) {
-  $("pageTitle").textContent = "Peak isn't running";
-  note("Open the Peak app, then try again.");
-  $("mp3").disabled = $("video").disabled = true;
-  $("videoSub").textContent = "—";
-  setStatus("offline", true);
 } else {
   $("pageTitle").textContent = tab.title || tab.url;
   $("pageHost").textContent = new URL(tab.url).hostname.replace(/^www\./, "");
   formats(tab.url).then((f) => {
     if (f.error) {
       $("videoSub").textContent = "not found";
-      note(f.error);
+      note("Peak will open when you choose a download.");
       return;
     }
     info = f;
