@@ -98,8 +98,7 @@ try {
   console.log(`PASS ${check}`);
 
   check = 'grab delivers the exact video prompt to the installed Peak window';
-  const sent = await send(popup, { type: 'grab', url: video, mode: 'video' }, 15000);
-  assert.ok(sent?.ok, `Extension grab failed: ${JSON.stringify(sent)}`);
+  await send(popup, { type: 'grab', url: video, mode: 'video' }, 15000);  // asserts ok:true
   const last = await poll(Date.now() + 15000, 'Peak window taking the prompt', async () => {
     const r = await fetch(`${api}/api/prompt/last`, { signal: AbortSignal.timeout(2000) }).catch(() => null);
     const j = r?.ok ? await r.json() : null;
