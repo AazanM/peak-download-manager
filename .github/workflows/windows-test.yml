@@ -41,6 +41,7 @@ jobs:
           python windows/smoke_test.py 2>&1 | Tee-Object -FilePath smoke-output.log
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Build and launch packaged executable headless
+        if: always()
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
