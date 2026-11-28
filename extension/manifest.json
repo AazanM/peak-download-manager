@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Peak Download Manager",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "description": "Download MP3 or video from YouTube, Pinterest, Instagram, TikTok, X and more in one click.",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAs65elc1aIDLE45Ya537rv8G+kaNDkgzQN68kWeDusYIq1oXp/rB0ByCkikAqRE4pM9PvDns3vuSjCbEvHDV+iNyUB7TgzCq0PKjJivnXOdSIMxkh/sYNYqo5Ocb9kpEdQOfPfwjKiQ3Je1DGMM0cMWBrMVddPkTp0XId2irhZh2rx/VsgLyP9Keej+M/Zro87aC2xAYfn8g4u030Fbub6+8mqyZ/Ls7EnkbguXAqok1SqNLNf0N/4M8xKI0QejnhVhP8Vc8nBkrD1i/Q2GjmDSZvwqCXZ2ylOJIQIoSQOlm9qeQrFC/Q+/R8Bn0s5dprlKCxPjtQZ2AxUZLT/dJoUQIDAQAB",
   "permissions": [

@@ -2,7 +2,7 @@
 #define StoreExtensionId ""
 [Setup]
 AppName=Peak Download Manager
-AppVersion=1.0.0
+AppVersion=1.0.3
 AppPublisher=Peak
 DefaultDirName={localappdata}\Programs\Peak Download Manager
 DefaultGroupName=Peak Download Manager

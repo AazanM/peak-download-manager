@@ -1415,7 +1415,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.headers.get("Origin", "").startswith("chrome-extension://"):
             extension_hello(None)   # any call from the extension counts as a check-in
         if path == "/api/health":
-            return self.send(200, {"ok": True, "version": "1.0.0", "app": IN_APP or bool(hooks["show"])})
+            return self.send(200, {"ok": True, "version": "1.0.3", "app": IN_APP or bool(hooks["show"])})
         if not self.allowed():
             return self.send(403, {"error": "forbidden"})
         if path == "/api/prompt/last":       # diagnostics: last prompt received and whether the window took it
